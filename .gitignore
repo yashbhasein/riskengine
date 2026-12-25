@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.ipynb_checkpoints/
+# data, runs and caches stay local
+data/
+*_data/
+runs*/
+logs/
+_cache/
+*.parquet
+*.json.gz
+# real holdings and secrets never go in the repo
+club_positions*.csv
+*positions_private*.csv
+.env
+*.env
+secrets*

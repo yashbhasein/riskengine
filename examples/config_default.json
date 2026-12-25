@@ -1,0 +1,73 @@
+{
+  "data": {
+    "holdout_start": "2025-01-01",
+    "bar_label": "auto",
+    "min_bars": 75,
+    "dayfirst": false,
+    "suspect_abs_return": 0.2,
+    "suspect_overnight_return": 0.25,
+    "exclude_suspect_sessions": false
+  },
+  "model": {
+    "models": [
+      "RW",
+      "ROLL22",
+      "EWMA",
+      "HAR",
+      "LOGHAR",
+      "GARCH"
+    ],
+    "benchmark": "EWMA",
+    "primary": "LOGHAR",
+    "fallback_chain": [
+      "LOGHAR",
+      "HAR",
+      "EWMA"
+    ],
+    "ewma_lambda": 0.94,
+    "ewma_burn_in": 22,
+    "har_min_train": 250,
+    "har_max_train": null,
+    "har_refit_every": 22,
+    "har_week_max_missing": 0,
+    "har_month_max_missing": 2,
+    "garch_min_train": 250,
+    "garch_max_train": 1000,
+    "garch_refit_every": 63
+  },
+  "eval": {
+    "eval_start": "2022-01-01",
+    "eval_end": "2024-12-31",
+    "tie_tolerance": 1e-12,
+    "dm_lag": null
+  },
+  "filter": {
+    "level_lookback": 504,
+    "level_min_history": 126,
+    "elevated_pct": 80.0,
+    "extreme_pct": 95.0,
+    "health_window": 63,
+    "health_rel_margin": 0.01,
+    "calib_low": 0.67,
+    "calib_high": 1.5,
+    "dispersion_models": [
+      "EWMA",
+      "ROLL22",
+      "HAR",
+      "LOGHAR"
+    ],
+    "dispersion_high": 0.693,
+    "jump_share_high": 0.5,
+    "jump_level_pct": 90.0
+  },
+  "portfolio": {
+    "corr_window": 126,
+    "corr_min_obs": 63,
+    "corr_shrinkage": 0.2,
+    "beta_window": 126,
+    "relative_high": 1.5,
+    "concentration_high": 0.4,
+    "review_rc_bump": 0.25,
+    "systematic_high": 0.85
+  }
+}
