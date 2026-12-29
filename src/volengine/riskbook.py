@@ -49,7 +49,7 @@ def _num(x, nd: int = 2):
     return None if x is None or pd.isna(x) else round(float(x), nd)
 
 
-def apply_positions(snap: dict, positions: list) -> None:
+def apply_positions(snap: dict, positions: list, use_prices: bool = True) -> None:
     """Put a book into a snapshot. A price that comes with a holding (the broker's last traded price) is
     newer than the last candle, so it is used to value the book."""
     snap["positions"] = positions
@@ -57,7 +57,7 @@ def apply_positions(snap: dict, positions: list) -> None:
         d, px = snap["instruments"].get(str(p["symbol"]).upper()), _num(p.get("price"), 4)
         if d is None:
             continue
-        if px and px > 0:
+        if use_prices and px and px > 0:
             d.update(price=px, price_source="holdings")
         if p.get("sector"):
             d["sector"] = p["sector"]
@@ -66,7 +66,8 @@ def apply_positions(snap: dict, positions: list) -> None:
 # ----------------------------------------------------------------------------------------------- snapshot
 def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int = 126,
                    positions: Optional[list] = None, sectors: Optional[dict] = None,
-                   limits: Optional[list] = None, extra: Optional[dict] = None) -> dict:
+                   limits: Optional[list] = None, extra: Optional[dict] = None,
+                   prices_at: Optional[dt.datetime] = None) -> dict:
     with open(os.path.join(run_dir, "run_manifest.json")) as fh:
         man = json.load(fh)
     fdir = os.path.join(run_dir, "forecasts")
@@ -150,7 +151,9 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
                   "VaR and expected shortfall use the normal approximation",
                   "correlations: daily open-to-close returns, last %d sessions, shrunk 20%% toward the average" % window],
     }
-    apply_positions(snap, positions or [])
+    # prices in the holdings are used only if they are newer than the last close in the candles
+    close = dt.datetime.fromisoformat(man["calendar"]["last"][:10] + "T15:30")
+    apply_positions(snap, positions or [], use_prices=prices_at is None or prices_at > close)
     if extra:
         snap.update(extra)
     return snap

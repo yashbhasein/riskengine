@@ -271,7 +271,7 @@ PANEL was better in each of the seven years and for 92% of stocks in the test pe
 - **Calibration history.** The section 13 club figures (multipliers 1.68 and 2.29) were measured with v0.4. Rebuild the snapshot to refresh them.
 - **Speed.** Files in the usual NSE timestamp layout load about twice as fast, with identical results. GARCH refits start from the previous fit, which halves its time and can change its forecasts slightly; GARCH is only a comparison model.
 - **Risk tab.** The page shows 99% and 10-day VaR, each holding's part of the VaR, its likely volatility range (market hours) and a Hedge tab. `tests/test_riskapp.py` checks that the page's own maths equals the engine's (it needs Node.js and is skipped without it).
-- **Holdings files** may carry a `price` column (last traded price). It replaces the last candle's close when valuing the book, and values holdings that have no price history yet. The page warns when its forecasts are for a past session.
+- **Holdings files** may carry a `price` column (last traded price). It replaces the last candle's close when valuing the book, as long as the file was saved after that close, and values holdings that have no price history yet. The page warns when its forecasts are for a past session.
 
 ## 15. Live holdings from WSC
 

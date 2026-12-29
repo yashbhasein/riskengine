@@ -151,7 +151,10 @@ def main(argv=None):
         recs = [{k: v for k, v in r.items() if not (isinstance(v, float) and v != v)} for r in pos.to_dict("records")]
         sectors = {r["symbol"]: r["sector"] for r in recs if r.get("sector")}
         limits = json.load(open(args.limits)) if args.limits else None
-        snap = build_snapshot(args.run, args.market, positions=recs, sectors=sectors, limits=limits)
+        import datetime as _dt
+        saved = _dt.datetime.fromtimestamp(os.path.getmtime(args.positions), _dt.timezone(_dt.timedelta(hours=5.5)))
+        snap = build_snapshot(args.run, args.market, positions=recs, sectors=sectors, limits=limits,
+                              prices_at=saved.replace(tzinfo=None))
         if not args.no_history:
             from .riskhist import backtest_var, stress_tests
             bt = backtest_var(args.run, recs)
@@ -169,6 +172,9 @@ def main(argv=None):
                      "2020-03-23": "COVID crash low", "2016-11-09": "demonetisation and US election"}
             snap["stress"] = [{k: (round(v, 6) if isinstance(v, float) else v) for k, v in sc.items()}
                               for sc in stress_tests(args.run, recs, market=snap["market_symbol"] if snap["market_symbol"] != "_MARKET_EW" else args.market, named=named)]
+        for p in (args.out, args.html):
+            if p:
+                os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
         tmp = args.out + ".tmp"                      # the API may be reading: swap the finished file in
         with open(tmp, "w") as fh:
             json.dump(snap, fh)

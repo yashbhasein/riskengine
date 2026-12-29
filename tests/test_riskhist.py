@@ -65,3 +65,19 @@ def test_overnight_variance_rises_with_the_forecast_and_uses_only_past_gaps():
     on2 = on.copy()
     on2.iloc[-1] = 0.2                                                # the gap of the session being forecast
     assert overnight_variance(on2, f)["A"].iloc[-1] == v.iloc[-1]
+
+
+def test_saved_prices_are_used_only_while_newer_than_the_candles(tmp_path):
+    import datetime as dt
+    import json
+    from volengine.riskbook import build_snapshot
+    rd = _run_dir(tmp_path)
+    for s in ("AAA", "BBB", "MKT", "_MARKET_EW"):
+        p = tmp_path / "forecasts" / f"{s}.csv.gz"
+        d = pd.read_csv(p)
+        d.assign(rv=1e-4, status="NORMAL", reasons="", primary_model="PANEL", level_pct=50.0).to_csv(p, index=False)
+    (tmp_path / "run_manifest.json").write_text(json.dumps({"calendar": {"last": "2024-01-10", "next_session": "2024-01-11"}}))
+    pos = [{"symbol": "AAA", "quantity": 1, "price": 12345.0}]
+    price = lambda at: build_snapshot(rd, "MKT", positions=pos, prices_at=at)["instruments"]["AAA"]["price"]
+    assert price(dt.datetime(2024, 1, 10, 21, 0)) == 12345.0
+    assert price(dt.datetime(2024, 1, 9, 21, 0)) != 12345.0
