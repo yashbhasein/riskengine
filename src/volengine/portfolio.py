@@ -10,7 +10,7 @@ next-session (intraday, open-to-close) variance:
              -> lets us split risk into market (systematic) and stock-specific parts and
                 attribute it to holdings (risk contributions).
 
-  direct     the six models run on the portfolio's own realized variance, built from
+  direct     the per-series models run on the portfolio's own realized variance, built from
              the weighted 5-minute returns of the holdings (constant weights, rebalanced daily).
              -> a single-series forecast and the same NORMAL/CAUTION/REVIEW filter.
 
@@ -38,7 +38,7 @@ def read_holdings(path: str, cache_dir: str) -> tuple[pd.DataFrame, dict]:
     if "symbol" not in h:
         raise ValueError("holdings file needs a 'symbol' column")
     h["symbol"] = h["symbol"].astype(str).str.strip().str.upper()
-    h = h.groupby("symbol", as_index=False).sum(numeric_only=True)
+    # value each ROW before adding duplicates up: summing a price column would double-count it
     note = {}
     if "weight" in h:
         w = h["weight"].astype(float)
@@ -55,12 +55,16 @@ def read_holdings(path: str, cache_dir: str) -> tuple[pd.DataFrame, dict]:
         note["input"] = "quantity x price"
     else:
         raise ValueError("holdings file needs 'weight' or 'quantity' (optionally 'price')")
-    gross = float(w.sum())
+    if not np.isfinite(w.to_numpy(float)).all():
+        raise ValueError("holdings contain a missing or non-numeric weight, quantity or price")
+    h = pd.DataFrame({"symbol": h["symbol"], "weight": w}).groupby("symbol", as_index=False).sum()
+    # gross exposure keeps the sign of shorts and stays finite for a hedged book; same as before when long-only
+    gross = float(h["weight"].abs().sum())
     if gross == 0:
-        raise ValueError("weights sum to zero")
-    h["weight"] = w / gross
-    note["raw_sum"] = gross
-    note["normalised_to"] = 1.0
+        raise ValueError("holdings have no exposure (all weights are zero)")
+    h["weight"] = h["weight"] / gross
+    note["raw_sum"] = float(w.sum())
+    note["normalised_to"] = "gross exposure = 1"
     note["has_shorts"] = bool((h["weight"] < 0).any())
     return h[["symbol", "weight"]], note
 
@@ -195,13 +199,14 @@ def analyze(run_dir: str, holdings_path: str, data_dir: str | None = None, name:
             cols["sys_var"][t] = bp ** 2 * m_var[t]
             cols["sys_share"][t] = cols["sys_var"][t] / var
 
-    # ---- direct view: realized portfolio variance and the six models on it
+    # ---- direct view: realized portfolio variance and the per-series models on it
     paths = {symbol_from_path(p): p for p in list_data_files(data_dir)}
     lost = [s for s in syms if s not in paths]
     if lost:
         raise ValueError(f"raw files for {lost} not found under {data_dir}")
     pfr = _portfolio_intraday(paths, dict(zip(syms, w)), cfg, cal)
     pfr, _ = run_models_and_filter(pfr, cfg)
+    models = [m for m in cfg.model.models if f"F_{m}" in pfr]          # PANEL needs stock data: not run on one series
 
     ts = pd.DataFrame(index=cal)
     ts.index.name = "date"
@@ -220,7 +225,7 @@ def analyze(run_dir: str, holdings_path: str, data_dir: str | None = None, name:
     ts["rel_vol"] = np.sqrt(ts["bu_var"] / ts["market_var_fc"])
     ts["top_rc_symbol"] = top_name
     ts["port_rv"] = pfr["rv"]
-    for m in cfg.model.models:
+    for m in models:
         ts[f"direct_F_{m}"] = pfr[f"F_{m}"]
     ts["direct_vol_ann_pct"] = pfr["vol_ann_pct"]
     ts["direct_status"] = pfr["status"]
@@ -267,7 +272,7 @@ def analyze(run_dir: str, holdings_path: str, data_dir: str | None = None, name:
     win = (cal >= pd.Timestamp(cfg.eval.eval_start)) & (cal <= pd.Timestamp(cfg.eval.eval_end))
     rv = ts["port_rv"].to_numpy(float)
     cands = {"bottom_up": ts["bu_var"].to_numpy(float)}
-    for m in cfg.model.models:
+    for m in models:
         cands[f"direct_{m}"] = ts[f"direct_F_{m}"].to_numpy(float)
     common = win & np.isfinite(rv)
     for v in cands.values():

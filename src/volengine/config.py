@@ -34,10 +34,10 @@ class DataConfig:
 
 @dataclass
 class ModelConfig:
-    models: tuple = ("RW", "ROLL22", "EWMA", "HAR", "LOGHAR", "GARCH")
+    models: tuple = ("RW", "ROLL22", "EWMA", "HAR", "LOGHAR", "GARCH", "PANEL")
     benchmark: str = "EWMA"
-    primary: str = "LOGHAR"
-    fallback_chain: tuple = ("LOGHAR", "HAR", "EWMA")
+    primary: str = "PANEL"
+    fallback_chain: tuple = ("PANEL", "LOGHAR", "HAR", "EWMA")
     ewma_lambda: float = 0.94
     ewma_burn_in: int = 22
     har_min_train: int = 250          # minimum completed (feature, target) pairs before first fit
@@ -48,6 +48,12 @@ class ModelConfig:
     garch_min_train: int = 250
     garch_max_train: int = 1000
     garch_refit_every: int = 63
+    # PANEL (panel.py): one regression on all stocks. Set on 2018-2021 forecasts only.
+    panel_min_sessions: int = 250     # calendar sessions before the first pooled fit
+    panel_refit_every: int = 22
+    panel_min_obs: int = 500          # stock-sessions needed for a pooled fit
+    panel_level_min: int = 60         # sessions needed for a stock's own long-run level
+    panel_smear_prior: float = 100.0  # weight, in sessions, of the pooled smearing factor
 
 
 @dataclass
@@ -72,6 +78,9 @@ class FilterConfig:
     dispersion_high: float = 0.693   # log(max/min) across models; 0.693 = a factor of 2
     jump_share_high: float = 0.5
     jump_level_pct: float = 90.0
+    range_window: int = 252          # past forecast errors behind the low-high range around each forecast
+    range_min_obs: int = 60
+    range_coverage: float = 0.80     # share of sessions the range is meant to contain
 
 
 @dataclass

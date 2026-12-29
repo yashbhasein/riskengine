@@ -75,13 +75,20 @@ def _find(cols: dict, names: list[str]) -> Optional[str]:
 
 def _parse_timestamps(s: pd.Series, dayfirst: bool) -> pd.Series:
     s = s.astype(str).str.strip()
+    # the usual NSE vendor layout, "2024-01-31 09:15:00+05:30" on every row, is already IST: decode it directly
+    if len(s) and s.str.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\+05:30").all():
+        try:
+            ts = s.str.slice(0, 19).to_numpy(dtype="U19").astype("datetime64[s]")
+            return pd.Series(ts.astype("datetime64[us]"), index=s.index)
+        except ValueError:                                     # an impossible date: let the tolerant path mark it
+            pass
     if s.str.fullmatch(r"\d{9,13}").all():                      # epoch seconds / milliseconds
         unit = "ms" if s.str.len().max() >= 13 else "s"
         ts = pd.to_datetime(s.astype("int64"), unit=unit, utc=True)
         return ts.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
     has_offset = s.str.contains(r"(?:[+-]\d{2}:?\d{2}|Z)$", regex=True)
     if has_offset.any():
-        ts = pd.to_datetime(s, errors="coerce", utc=True, dayfirst=dayfirst)
+        ts = pd.to_datetime(s.where(has_offset), errors="coerce", utc=True, dayfirst=dayfirst)
         ts = ts.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
         if not has_offset.all():                               # naive rows: assume already IST
             naive = pd.to_datetime(s[~has_offset], errors="coerce", dayfirst=dayfirst)
@@ -235,7 +242,11 @@ def sessionize(df: pd.DataFrame, rep: LoadReport, cfg: DataConfig):
     O = np.full((n, BARS_PER_SESSION), np.nan)
     V = np.full((n, BARS_PER_SESSION), np.nan)
     row = pd.Index(complete_dates).get_indexer(sub["date"])
+    H = np.full((n, BARS_PER_SESSION), np.nan)
+    L = np.full((n, BARS_PER_SESSION), np.nan)
     C[row, sub["slot"].to_numpy()] = sub["close"].to_numpy()
+    H[row, sub["slot"].to_numpy()] = sub["high"].to_numpy()
+    L[row, sub["slot"].to_numpy()] = sub["low"].to_numpy()
     O[row, sub["slot"].to_numpy()] = sub["open"].to_numpy()
     V[row, sub["slot"].to_numpy()] = sub["volume"].to_numpy()
     R = np.empty_like(C)
@@ -260,6 +271,20 @@ def sessionize(df: pd.DataFrame, rep: LoadReport, cfg: DataConfig):
          "volume_total": vol_total if has_volume else np.nan},
         index=pd.Index(complete_dates, name="date"),
     )
+    # further measures of the same session, inputs of the PANEL model
+    r2 = R_valid ** 2
+    lc = np.log(C)
+    meas["rs_neg"] = (r2 * (R_valid < 0)).sum(axis=1)                         # downside semivariance
+    meas["rq"] = (m / 3.0) * (r2 ** 2).sum(axis=1)                             # realized quarticity
+    meas["rv_sub"] = sum((np.diff(lc[:, k::3], axis=1) ** 2).sum(axis=1) for k in range(3)) / 3 * (m / (m - 3.0))  # 15-min RV, averaged over 3 grids
+    meas["rv_last"] = r2[:, -12:].sum(axis=1)                                  # last hour
+    meas["rv_first"] = r2[:, :6].sum(axis=1)                                   # first half hour
+    with np.errstate(divide="ignore", invalid="ignore"):
+        park = (np.log(H / L) ** 2).sum(axis=1) / (4 * np.log(2))              # Parkinson, bar by bar
+        rng = np.log(H.max(axis=1) / L.min(axis=1)) ** 2 / (4 * np.log(2)) if n else np.array([])
+    meas["park_var"] = np.where(np.isfinite(park), park, np.nan)
+    meas["range_var"] = np.where(np.isfinite(rng), rng, np.nan)
+    meas["value"] = (V * C).sum(axis=1) if has_volume else np.nan              # traded value
     meas["jump"] = np.maximum(meas["rv"] - meas["bpv"], 0.0)
     meas["suspect"] = meas["max_abs_r"] > cfg.suspect_abs_return
     daily = daily.join(meas, how="left")

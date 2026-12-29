@@ -119,8 +119,26 @@ def main(argv=None):
     rap.add_argument("--snapshot", required=True)
     rap.add_argument("--port", type=int, default=8766)
     rap.add_argument("--host", default="127.0.0.1")
+    rap.add_argument("--allow-origin", action="append", default=[], help="web origin allowed to call the API from a browser, e.g. http://localhost:3000 (repeatable)")
+
+    hs = sub.add_parser("holdings-sync", help="update a snapshot's positions from the club's holdings feed (read-only)")
+    hs.add_argument("--source", required=True, help="https address or file with the holdings (JSON or CSV); token from WSC_FEED_TOKEN")
+    hs.add_argument("--snapshot", required=True, help="snapshot JSON to update (risk.html beside it is refreshed too)")
+    hs.add_argument("--positions", help="also save the holdings to this CSV, for the next risk-snapshot")
+    hs.add_argument("--every", type=float, help="repeat every N minutes until stopped (default: once)")
 
     args = ap.parse_args(argv)
+
+    if args.cmd == "holdings-sync":
+        import time
+        from .holdings import sync_once
+        while True:
+            res = sync_once(args.source, args.snapshot, args.positions)
+            print(f"[{time.strftime('%H:%M:%S')}] " + (", ".join(f"{k}: {v}" for k, v in res.items() if v not in ([], True))
+                  if res["ok"] else f"kept the last good holdings: {res['error']}"), flush=True)
+            if not args.every:
+                return 0 if res["ok"] else 1
+            time.sleep(max(args.every, 1.0) * 60)
 
     if args.cmd == "risk-snapshot":
         import pandas as pd
@@ -128,7 +146,8 @@ def main(argv=None):
         from .riskapp import build_html
         pos = pd.read_csv(args.positions)
         pos.columns = [c.strip().lower() for c in pos.columns]
-        pos["symbol"] = pos["symbol"].astype(str).str.strip().str.upper().str.replace(r"-(EQ|BE|IV|RR)$", "", regex=True)
+        from .holdings import clean_symbol
+        pos["symbol"] = pos["symbol"].map(clean_symbol)
         recs = [{k: v for k, v in r.items() if not (isinstance(v, float) and v != v)} for r in pos.to_dict("records")]
         sectors = {r["symbol"]: r["sector"] for r in recs if r.get("sector")}
         limits = json.load(open(args.limits)) if args.limits else None
@@ -149,9 +168,11 @@ def main(argv=None):
             named = {"2024-06-04": "general election results day", "2025-04-07": "global tariff sell-off",
                      "2020-03-23": "COVID crash low", "2016-11-09": "demonetisation and US election"}
             snap["stress"] = [{k: (round(v, 6) if isinstance(v, float) else v) for k, v in sc.items()}
-                              for sc in stress_tests(args.run, recs, market=args.market, named=named)]
-        with open(args.out, "w") as fh:
+                              for sc in stress_tests(args.run, recs, market=snap["market_symbol"] if snap["market_symbol"] != "_MARKET_EW" else args.market, named=named)]
+        tmp = args.out + ".tmp"                      # the API may be reading: swap the finished file in
+        with open(tmp, "w") as fh:
             json.dump(snap, fh)
+        os.replace(tmp, args.out)
         print(f"snapshot: {args.out} ({len(snap['instruments'])} instruments, {len(recs)} positions)")
         if args.html:
             print(f"risk tab: {build_html(snap, args.html)}")
@@ -159,7 +180,7 @@ def main(argv=None):
 
     if args.cmd == "risk-api":
         from .riskapi import serve
-        serve(args.snapshot, args.host, args.port)
+        serve(args.snapshot, args.host, args.port, tuple(args.allow_origin))
         return 0
 
     if args.cmd == "live-fetch":

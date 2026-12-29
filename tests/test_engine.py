@@ -8,9 +8,9 @@ import pytest
 from volengine.audit import future_shock_test, holdout_seal_test
 from volengine.backtest import MARKET, build_frame, run, run_models_and_filter
 from volengine.config import EngineConfig, ModelConfig
-from volengine.data import load_stock, read_bars
+from volengine.data import _parse_timestamps, load_stock, read_bars
 from volengine.models import fit_garch, forecast_all, forecast_ewma, forecast_loghar, ModelDiagnostics
-from volengine.portfolio import _shrink_psd, analyze
+from volengine.portfolio import _shrink_psd, analyze, read_holdings
 from volengine.risk_filter import apply_filter, past_percentile, qlike
 from volengine.synthetic import generate_universe
 
@@ -187,6 +187,21 @@ def test_filter_statuses():
 
 
 # ------------------------------------------------------------------ portfolio
+def test_holdings_duplicates_and_shorts(tmp_path):
+    def w(text):
+        p = tmp_path / "h.csv"
+        p.write_text(text)
+        return read_holdings(str(p), "")[0].set_index("symbol")["weight"].to_dict()
+    assert w("symbol,quantity,price\nA,10,100\nA,10,100\nB,10,100\n") == pytest.approx({"A": 2 / 3, "B": 1 / 3})
+    assert w("symbol,quantity,price\nA,-10,100\nB,-5,100\n") == pytest.approx({"A": -2 / 3, "B": -1 / 3})
+    assert w("symbol,weight\nA,1000\nB,-999\n") == pytest.approx({"A": 0.5, "B": -0.5}, abs=1e-3)
+
+
+def test_mixed_timestamp_styles_are_all_read():
+    s = pd.Series(["2024-01-01 09:15:00", "2024-01-02 09:15:00+05:30"])
+    assert _parse_timestamps(s, False).tolist() == [pd.Timestamp("2024-01-01 09:15"), pd.Timestamp("2024-01-02 09:15")]
+
+
 def test_shrink_psd_is_valid_correlation():
     C = np.array([[1, 0.99, -0.99], [0.99, 1, 0.99], [-0.99, 0.99, 1.0]])   # not PSD
     S = _shrink_psd(C, 0.0)
@@ -235,3 +250,12 @@ def test_end_to_end_outputs(run_dir, synth, tmp_path):
     assert "SYNTHETIC DATA" in text and "NaN" not in text.split("const D=")[1].split(";\n")[0]
     feed = json.load(open(write_feed(run_dir, res["out_dir"])))
     assert feed["advisory_only"] and feed["portfolio"]["n_holdings"] == 3
+
+
+def test_fast_timestamp_path_equals_the_general_one():
+    s = pd.Series(["2024-01-31 09:15:00+05:30", "2024-02-29 15:25:00+05:30"])
+    slow = _parse_timestamps(pd.concat([s, pd.Series(["2024-03-01 09:15:00+0530"])], ignore_index=True), False)[:2]
+    fast = _parse_timestamps(s, False)
+    assert (fast == slow).all() and fast.dt.tz is None
+    bad = _parse_timestamps(pd.Series([s[0], "2024-02-30 09:15:00+05:30"]), False)       # not a real date
+    assert bad.notna().tolist() == [True, False]

@@ -71,7 +71,9 @@ def apply_filter(frame: pd.DataFrame, mcfg: ModelConfig, fcfg: FilterConfig) -> 
     # ---- primary forecast with explicit fallback ---------------------------------------------
     fp = np.full(n, np.nan)
     used = np.array([""] * n, dtype=object)
-    for name in mcfg.fallback_chain:
+    # a single series (market, portfolio) has no PANEL forecast: its main model is the next one in the chain
+    chain = [m for m in mcfg.fallback_chain if f"F_{m}" in frame] or list(mcfg.fallback_chain)
+    for name in chain:
         col = f"F_{name}"
         if col not in frame:
             continue
@@ -83,13 +85,21 @@ def apply_filter(frame: pd.DataFrame, mcfg: ModelConfig, fcfg: FilterConfig) -> 
     out["F_primary"] = fp
     out["vol_ann_pct"] = np.sqrt(fp * 252.0) * 100.0
 
+    # ---- likely range: the instrument's own past forecast errors, applied to this forecast -------
+    with np.errstate(divide="ignore", invalid="ignore"):
+        err = np.log(np.where(rv > 0, rv, np.nan) / fp)
+    past = pd.Series(np.where(np.isfinite(err), err, np.nan)).shift(1).rolling(fcfg.range_window, min_periods=fcfg.range_min_obs)
+    a = (1 - fcfg.range_coverage) / 2
+    out["vol_low_pct"] = np.sqrt(fp * np.exp(past.quantile(a).to_numpy()) * 252.0) * 100.0
+    out["vol_high_pct"] = np.sqrt(fp * np.exp(past.quantile(1 - a).to_numpy()) * 252.0) * 100.0
+
     # ---- 1. level ------------------------------------------------------------------------------
     level = past_percentile(fp, fcfg.level_lookback, fcfg.level_min_history)
     out["level_pct"] = level
 
     # ---- 2. model health: primary vs benchmark over the recent past -----------------------------
     # health is judged for the designated primary model itself (not the fallback mix)
-    primary_col = f"F_{mcfg.fallback_chain[0]}"
+    primary_col = f"F_{chain[0]}"
     fprim = frame[primary_col].to_numpy(dtype=float) if primary_col in frame else fp
     fb = frame.get(f"F_{mcfg.benchmark}", pd.Series(np.nan, index=frame.index)).to_numpy(dtype=float)
     lp, lb = qlike(rv, fprim), qlike(rv, fb)
@@ -104,7 +114,7 @@ def apply_filter(frame: pd.DataFrame, mcfg: ModelConfig, fcfg: FilterConfig) -> 
         calib = num / den
     out["health_rel_qlike"] = rel
     out["health_calib"] = calib
-    unhealthy_rel = np.isfinite(rel) & (rel > fcfg.health_rel_margin) & (mcfg.fallback_chain[0] != mcfg.benchmark)
+    unhealthy_rel = np.isfinite(rel) & (rel > fcfg.health_rel_margin) & (chain[0] != mcfg.benchmark)
     unhealthy_cal = np.isfinite(calib) & ((calib < fcfg.calib_low) | (calib > fcfg.calib_high))
 
     # ---- dispersion across comparable models ----------------------------------------------------
@@ -135,7 +145,7 @@ def apply_filter(frame: pd.DataFrame, mcfg: ModelConfig, fcfg: FilterConfig) -> 
     # ---- combine --------------------------------------------------------------------------------
     status = np.empty(n, dtype=object)
     reasons = np.empty(n, dtype=object)
-    primary = mcfg.fallback_chain[0]
+    primary = chain[0]
     for t in range(n):
         r = []
         if not np.isfinite(fp[t]):

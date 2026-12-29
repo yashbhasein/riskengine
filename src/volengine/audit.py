@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from .backtest import build_frame, run_models_and_filter
+from . import panel
 from .config import EngineConfig
 from .data import load_stock
 
@@ -34,8 +35,15 @@ def future_shock_test(path: str, cfg: EngineConfig | None = None, cut: str | Non
     shocked_daily.loc[after, "jump"] *= factor
     shocked_daily.loc[after, "oc_ret"] *= np.sqrt(factor)
     shocked = build_frame(shocked_daily, cal)
-    a, _ = run_models_and_filter(base, cfg)
-    b, _ = run_models_and_filter(shocked, cfg)
+    for c in ("rs_neg", "rq", "rv_sub", "rv_last", "rv_first", "park_var", "range_var", "value"):
+        if c in shocked_daily:
+            shocked_daily.loc[after, c] *= factor
+    # the pooled model is fitted on this one file, with the file standing in for the market as well: the
+    # shock then hits its features, its market inputs and its coefficients at once
+    pa = panel.forecast_universe({"x": daily}, cal, daily, cfg.model)[0]["x"] if "PANEL" in cfg.model.models else None
+    pb = panel.forecast_universe({"x": shocked_daily}, cal, shocked_daily, cfg.model)[0]["x"] if pa is not None else None
+    a, _ = run_models_and_filter(base, cfg, pa)
+    b, _ = run_models_and_filter(shocked, cfg, pb)
     # rows whose forecasts were made before the shock: targets up to and including the first shocked
     # session (its forecast used data through the cut-off only)
     upto = a.index <= cut_ts

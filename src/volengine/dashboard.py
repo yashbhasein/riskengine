@@ -380,11 +380,12 @@ function dq(m){
 function method(m){
  const F=M.filter;
  m.innerHTML=`<div class="card"><h2>What the engine does, in one paragraph</h2><p>For every stock it measures how much the price moved inside each trading session (the <b>realized variance</b>: the sum of squared 5-minute log returns from 09:15 to 15:30). Each evening six models forecast tomorrow's realized variance using only data up to that evening. The forecasts are scored against what actually happened, and the best-understood model (${M.primary}) feeds a filter that compares tomorrow's forecast with the stock's own history and checks whether the model can currently be trusted.</p></div>
- <div class="grid g2" style="margin-top:14px"><div class="card"><h2>The six models</h2><ul>
+ <div class="grid g2" style="margin-top:14px"><div class="card"><h2>The seven models</h2><ul>
  <li><b>RW</b> — tomorrow = today. The naive yardstick.</li><li><b>ROLL22</b> — average of the last 22 sessions (~1 month).</li>
  <li><b>EWMA</b> — exponentially weighted average (λ = 0.94, RiskMetrics). The benchmark everything must beat.</li>
  <li><b>HAR</b> — Corsi (2009): regression on yesterday, last week and last month. Captures traders acting at different horizons.</li>
  <li><b>LOGHAR</b> — HAR on logarithms (fewer extreme errors), converted back with Duan's smearing correction so it is not biased low.</li>
+ <li><b>PANEL</b> — one regression trained on every stock together, using what the 5-minute bars say beyond realized variance (range, downside share, last hour, traded value), the market and the weekday. The main model for stocks; the market and portfolio series use LOGHAR.</li>
  <li><b>GARCH(1,1)</b> — classic daily-return model, fitted by maximum likelihood on open-to-close returns. Uses less information (one return per day), included as the textbook comparison.</li></ul></div>
  <div class="card"><h2>Filter rules (exploratory)</h2><ul>
  <li>Level: percentile of the forecast within the previous ${F.level_lookback} forecasts (needs ${F.level_min_history}). Elevated ≥ ${F.elevated_pct}, extreme ≥ ${F.extreme_pct}.</li>

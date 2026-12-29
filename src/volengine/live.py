@@ -282,6 +282,14 @@ def _write(df: pd.DataFrame, path: str, append: bool) -> int:
     out = pd.DataFrame({"date": df["ts"].dt.strftime("%Y-%m-%d %H:%M:%S") + "+05:30",
                         "open": df["open"], "high": df["high"], "low": df["low"],
                         "close": df["close"], "volume": df["volume"]})
+    if append:                                   # follow the file's own column order, whatever seeded it
+        have = list(pd.read_csv(path, nrows=0).columns)
+        names = [c.strip().lower() for c in have]
+        names[0] = "date" if names[0] in ("datetime", "timestamp") else names[0]
+        names = ["volume" if c in ("vol", "qty") else c for c in names]
+        if set(out.columns) - set(names):
+            raise ValueError(f"{os.path.basename(path)}: columns {have} cannot take date, open, high, low, close, volume")
+        out = out.reindex(columns=names)
     out.to_csv(path, mode="a" if append else "w", header=not append, index=False)
     return len(out)
 

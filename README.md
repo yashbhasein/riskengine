@@ -1,4 +1,4 @@
-# volengine — volatility forecasting engine (prototype 0.1.0)
+# volengine — volatility forecasting engine (prototype 0.5.0)
 
 `volengine` forecasts **tomorrow's intraday volatility** for every stock in a folder of 5-minute bar files. It checks how good those forecasts have been. It turns each forecast into an advisory status, **NORMAL / CAUTION / REVIEW / UNAVAILABLE**, for a risk-management filter on the WSC terminal. It also compares **market risk with your portfolio's risk**.
 
@@ -17,7 +17,7 @@ python -m venv .venv
 # mac/Linux: source .venv/bin/activate
 pip install -e .            # installs the `volengine` command
 pip install pytest          # optional, to run the test suite
-pytest -q                   # 24 tests, about 20 s
+pytest -q                   # about 70 tests, 1-2 min
 ```
 
 You can skip installing. Run `python -m volengine ...` from inside `src/`, or set `PYTHONPATH=src`.
@@ -66,7 +66,7 @@ The engine also computes:
 - the open-to-close return;
 - the overnight return, which is used only to flag possible unadjusted corporate actions.
 
-**Six models.** Each forecast for session *t* uses only sessions up to *t − 1*.
+**Seven models.** Each forecast for session *t* uses only sessions up to *t − 1*.
 
 | Model | Idea |
 |---|---|
@@ -74,7 +74,8 @@ The engine also computes:
 | ROLL22 | mean of the last 22 sessions |
 | EWMA (benchmark) | exponentially weighted RV, λ = 0.94 |
 | HAR | Corsi (2009) regression on daily / weekly / monthly RV; refit every 22 sessions on an expanding window |
-| LOGHAR (primary) | HAR in logs, converted back with Duan's (1983) smearing factor |
+| **PANEL (primary for stocks)** | one log-variance regression trained on **all stocks together** (section 14) |
+| LOGHAR (first fallback; primary for the market and portfolio series) | HAR in logs, converted back with Duan's (1983) smearing factor |
 | GARCH(1,1) | QMLE on daily open-to-close returns, refit every 63 sessions on the last 1000 |
 
 **Rules that keep it honest:**
@@ -96,7 +97,7 @@ The engine also computes:
 For each instrument and next session, the filter looks at four things:
 
 1. **Level.** The percentile of the forecast within that name's own last 504 forecasts.
-2. **Model health.** Has LOGHAR's QLIKE been worse than EWMA's over the last 63 sessions? Is realized ÷ forecast outside [0.67, 1.5]?
+2. **Model health.** Has the main model's QLIKE been worse than EWMA's over the last 63 sessions? Is realized ÷ forecast outside [0.67, 1.5]?
 3. **Disagreement.** Is the largest forecast more than 2× the smallest across EWMA, ROLL22, HAR and LOGHAR?
 4. **Shock.** Was the previous session more than half jump, and in its top 10%?
 
@@ -121,15 +122,15 @@ INFY,0.30                        INFY,100
 SBIN,0.25                        SBIN,250
 ```
 
-If you give quantities without prices, the engine uses the last close in the data. Weights are normalised to sum to 1, and negative weights (shorts) are allowed.
+If you give quantities without prices, the engine uses the last close in the data. Weights are normalised so that gross exposure is 1 (for a long-only portfolio: they sum to 1). Shorts keep their negative sign.
 
-- **Market.** An equal-weighted average of all files' 5-minute returns, with the same six models run on it. It is built from today's constituents, so it carries survivorship bias and is not the official index.
+- **Market.** An equal-weighted average of all files' 5-minute returns, with the per-series models (all except PANEL) run on it. It is built from today's constituents, so it carries survivorship bias and is not the official index.
 - **Bottom-up portfolio.**
   - Each holding's forecast vol is combined with a shrunk, positive-semidefinite correlation matrix from the last 126 daily open-to-close returns. This gives the portfolio's forecast vol.
   - Beta to the market splits that risk into a **market-driven share** (β²σ²ₘ ÷ σ²ₚ, shown capped at 100%) and a stock-specific share.
   - Each holding gets a **risk contribution**: its share of portfolio variance. The contributions sum to 100%.
   - The diversification ratio is also reported.
-- **Direct portfolio.** The constant-weight portfolio's own 5-minute returns give its realized variance. The same six models and the same filter are run on that series.
+- **Direct portfolio.** The constant-weight portfolio's own 5-minute returns give its realized variance. The per-series models and the same filter are run on that series.
 - **Portfolio status.** This is the direct filter plus three portfolio checks:
   - portfolio vol more than 1.5× market vol;
   - one holding carrying more than 40% of the risk;
@@ -143,7 +144,7 @@ If you give quantities without prices, the engine uses the last close in the dat
 | `dashboard.html` | the dashboard (overview, market vs portfolio, screener, stock detail, model evaluation, data quality, method) |
 | `wsc_feed.json` | compact feed for WSC to read: status, forecast vol, percentile and reasons per instrument, plus the portfolio |
 | `latest_status.csv` | the same information as a table |
-| `forecasts/<SYM>.csv.gz` | the full history per stock: RV, all six forecasts, filter fields, status |
+| `forecasts/<SYM>.csv.gz` | the full history per stock: RV, all forecasts, the likely range, filter fields, status |
 | `common_summary.csv`, `pairwise_summary.csv`, `annual_summary.csv`, `panel_dm.csv` | aggregate evaluation |
 | `per_stock_common.csv`, `per_stock_pairwise.csv`, `per_stock_annual.csv`, `coverage.csv` | per-stock detail |
 | `inventory.csv` | every file and its status, including failures, with all data-quality counts |
@@ -178,6 +179,7 @@ For live use, the engine needs data after the holdout. `--unseal-holdout` allows
 src/volengine/
   config.py      every setting (dataclasses, JSON round-trip, hash)
   data.py        file reading, holdout seal, sessionising, RV/BPV/jumps, quality counts
+  panel.py       PANEL: the pooled regression on all stocks (features, block sums, solve, predict)
   models.py      RW, ROLL22, EWMA, HAR, LOGHAR(+smearing), GARCH(1,1) walk-forward
   risk_filter.py QLIKE, past-only percentiles, health, dispersion, shock -> status + reasons
   evaluate.py    common-date / pairwise / annual / panel Diebold-Mariano
@@ -191,7 +193,7 @@ src/volengine/
   riskapi.py     JSON API over riskbook for WSC
   riskapp.py     the Risk tab prototype page
   cli.py         `volengine` command
-tests/test_engine.py
+tests/
 ```
 
 ## 11. Live mode (Upstox / Kotak Neo) and WSC
@@ -228,10 +230,14 @@ volengine risk-snapshot --run runs_club\latest --positions examples\positions_ex
 volengine risk-api --snapshot risk\snapshot.json --port 8766
 #   GET  /api/risk?group=member      POST /api/risk {positions, group_by}
 #   POST /api/whatif {trades}        POST /api/strategy-check {strategy}
+#   POST /api/hedge {instrument?}    size of the market hedge that minimises 1-day risk (information only)
 #   GET  /                           the Risk tab prototype
 ```
 
-- 1-day risk = forecast intraday variance + overnight variance from each stock's own gaps; VaR/ES use the normal approximation.
+- 1-day risk = forecast intraday variance + overnight variance from each stock's own gaps, scaled by the forecast (section 14); VaR/ES use the normal approximation.
+- Also reported: 99% VaR, 10-day VaR (square-root-of-time), and each position's component VaR (they add up to the book's VaR) and marginal VaR (change per Rs 1,000 added).
+- Percentages of the book use **gross** exposure, so short and hedged books make sense. For a long-only book nothing changes.
+- The API has no login. It refuses requests not addressed to localhost and gives other web origins no access; a browser front end must be named with `--allow-origin http://host:port`.
 - Correlations: daily open-to-close returns over 126 sessions, shrunk 20% toward the average. Market = NIFTYBEES by default.
 - Read-only: nothing places, blocks or sizes an order.
 
@@ -243,3 +249,43 @@ volengine risk-api --snapshot risk\snapshot.json --port 8766
 - **Stress tests** replay the market's worst days in the data and named events on today's book, and apply -5% / -10% market shocks as a range from ordinary to downside beta.
 - `--market-instrument NIFTYBEES` uses a real instrument as the market and turns on **incremental loading**: each run parses only the rows appended since the last run (tested to give identical results to a full reload).
 - `run_daily.bat` refreshes the club universe and the NIFTY 500, rebuilds the risk snapshot and the Risk tab page.
+
+## 14. The pooled model and other changes (v0.5)
+
+**PANEL** estimates one log-variance regression on every stock together (`panel.py`). With several hundred thousand observations instead of a few hundred per stock, it can use the range, downside share, last-hour activity and traded value of each session, the market's volatility, and the weekday and holiday gap of the session being forecast. Each stock keeps its own long-run level and bias correction. The market proxy and portfolio series still use LOGHAR.
+
+The design was fixed on 2018-2021 forecasts and then scored once on 2022-2024 (NIFTY 500 folder, common dates, 310,143 stock-sessions):
+
+| Model | QLIKE 2018-2021 (design) | QLIKE 2022-2024 (test) | vs LOGHAR, test |
+|---|---|---|---|
+| EWMA | 0.2596 | 0.2686 | +13.2% |
+| HAR | 0.2368 | 0.2563 | +8.0% |
+| LOGHAR (main model until v0.4) | 0.2239 | 0.2373 | - |
+| **PANEL** | **0.2145** | **0.2269** | **-4.4%** (Newey-West t = -7.2) |
+
+PANEL was better in each of the seven years and for 92% of stocks in the test period. The 2025+ holdout was not used. 2022-2024 has now been looked at for this model: later changes to it need the holdout, or new data, for a fair test. The stock list is today's, so survivorship bias applies to every row.
+
+- **New listings** get a forecast after about 66 sessions instead of about 272.
+- **Likely range.** `vol_low_pct` and `vol_high_pct` give the range that should contain tomorrow's realized volatility 80% of the time, from the instrument's own past errors. It contained 79.6% in 2022-2024.
+- **Overnight risk** is scaled by (forecast / its 126-session average)^0.75. With PANEL, this lowered the VaR quantile loss on 24 random 15-stock books in 2022-2024 by 0.9% (95% VaR) and 2.5% (99% VaR). Normal-approximation breaches were 4.1% and 1.8%: slightly cautious at 95%, but still too many at 99% (1% expected), so treat the 99% VaR as a low estimate.
+- **Calibration history.** The section 13 club figures (multipliers 1.68 and 2.29) were measured with v0.4. Rebuild the snapshot to refresh them.
+- **Speed.** Files in the usual NSE timestamp layout load about twice as fast, with identical results. GARCH refits start from the previous fit, which halves its time and can change its forecasts slightly; GARCH is only a comparison model.
+- **Risk tab.** The page shows 99% and 10-day VaR, each holding's part of the VaR, its likely volatility range (market hours) and a Hedge tab. `tests/test_riskapp.py` checks that the page's own maths equals the engine's (it needs Node.js and is skipped without it).
+- **Holdings files** may carry a `price` column (last traded price). It replaces the last candle's close when valuing the book, and values holdings that have no price history yet. The page warns when its forecasts are for a past session.
+
+## 15. Live holdings from WSC
+
+```
+volengine holdings-sync --source <address or file> --snapshot risk\snapshot.json --positions club_positions.csv --every 5
+```
+
+It reads the holdings, checks them, updates the snapshot and the Risk tab beside it, and saves the same book for the evening `risk-snapshot`. It never sends anything but the request. If a fetch fails, or any row is malformed, the last good holdings stay and the page says so. Stocks without a forecast are listed as `unmeasured`; fetch their candles with `live-fetch --symbols ...`.
+
+The source can be:
+
+- **A feed on the WSC server** (automatic). WSC's Investor Relations page is built on the server and has no data address, so this needs one new route there:
+  - `GET /api/holdings`, https, read-only, answering `401` without the right `Authorization: Bearer <token>`. The token should be long, random and allowed to read this route only. Put the same token in `WSC_FEED_TOKEN` on the engine's computer; never commit it.
+  - Response: `{"holdings": [{"symbol": "INFY-EQ", "quantity": 10, "avg_price": 1500.0, "ltp": 1520.5, "sector": "Information Technology"}]}`, one row per holding, from the same data the page uses. `member` and `strategy` are optional.
+- **A saved copy of the Investor Relations page** (manual): sign in, press Ctrl+S, and give the saved `.html` file as the source.
+
+Options and futures are not covered. WSC lists them under the allocation, outside the holdings table, so they are not in the risk numbers.

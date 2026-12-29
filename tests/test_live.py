@@ -100,3 +100,12 @@ def test_kotak_list_candles_with_epoch():
     res = {"data": {"candles": [[t, 1, 2, 0.5, 1.5, 7]]}}
     df = live.KotakSource._parse(res)
     assert df["ts"].iloc[0] == pd.Timestamp("2025-03-03 09:15")
+
+
+def test_append_follows_the_files_own_column_order(tmp_path):
+    from volengine.live import _write
+    p = tmp_path / "AAA.csv"
+    p.write_text("date,close,open,high,low,volume\n2024-01-01 15:25:00+05:30,2,1,3,0.5,10\n")
+    _write(pd.DataFrame({"ts": [pd.Timestamp("2024-01-02 09:15")], "open": [11.0], "high": [13.0], "low": [10.0], "close": [12.0], "volume": [5]}), str(p), True)
+    last = pd.read_csv(p).iloc[-1]
+    assert last["open"] == 11 and last["close"] == 12 and last["volume"] == 5

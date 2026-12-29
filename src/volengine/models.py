@@ -1,4 +1,4 @@
-"""Six next-session realized-variance forecasting models, run walk-forward.
+"""Per-stock next-session realized-variance forecasting models, run walk-forward (PANEL, the pooled model, is in panel.py).
 
 Alignment convention used everywhere in this package:
     F[t] is the forecast FOR session t, built using information up to and including
@@ -107,42 +107,35 @@ def _forecast_har_generic(rv: np.ndarray, cfg: ModelConfig, log: bool, diag: Mod
     fits = 0
     beta = None
     smear = 1.0
-    floor = np.nan
-    feat_ok = np.isfinite(X).all(axis=1)
-    next_fit = 0
-    for t in range(1, n):
-        # forecast for target t uses X[t-1]; may refit using pairs whose target index <= t-1
-        if t >= next_fit:
-            # pairs with target s+1 <= t-1  ->  s <= t-2  ->  pair index s in [0, t-2]
-            idx = np.nonzero(pair_ok[: max(t - 1, 0)])[0]
-            if cfg.har_max_train:
-                idx = idx[-cfg.har_max_train:]
-            if len(idx) >= cfg.har_min_train:
-                A = np.column_stack([np.ones(len(idx)), Xp[idx]])
-                b, *_ = np.linalg.lstsq(A, yp[idx], rcond=None)
-                beta = b
-                resid = yp[idx] - A @ b
-                ss_tot = ((yp[idx] - yp[idx].mean()) ** 2).sum()
-                diag.r2[name] = float(1 - (resid ** 2).sum() / ss_tot) if ss_tot > 0 else float("nan")
-                if log:
-                    smear = float(np.mean(np.exp(resid)))     # Duan (1983) smearing estimator
-                    diag.smear.append(smear)
-                    floor = float(np.exp(np.min(yp[idx])))
-                else:
-                    pos = yp[idx][yp[idx] > 0]
-                    floor = float(pos.min()) if len(pos) else 1e-12
-                fits += 1
-                next_fit = t + cfg.har_refit_every
-            else:
-                next_fit = t + 1
-        if beta is None or not feat_ok[t - 1] or not np.isfinite(rv[t - 1]):
-            continue
-        z = beta[0] + beta[1:] @ X[t - 1]
-        f = math.exp(z) * smear if log else z
-        if f < floor:
-            f = floor
-            floored += 1
-        F[t] = f
+    feat_ok = np.isfinite(X).all(axis=1) & np.isfinite(rv)
+    # first refit: the first t with har_min_train completed pairs (target index <= t-1); then every har_refit_every
+    done = np.nonzero(np.cumsum(pair_ok) >= cfg.har_min_train)[0]
+    usable = len(done) and not (cfg.har_max_train and cfg.har_max_train < cfg.har_min_train)
+    refits = range(int(done[0]) + 2, n, cfg.har_refit_every) if usable else ()
+    for t in refits:
+        idx = np.nonzero(pair_ok[: t - 1])[0]
+        if cfg.har_max_train:
+            idx = idx[-cfg.har_max_train:]
+        A = np.column_stack([np.ones(len(idx)), Xp[idx]])
+        beta, *_ = np.linalg.lstsq(A, yp[idx], rcond=None)
+        resid = yp[idx] - A @ beta
+        ss_tot = ((yp[idx] - yp[idx].mean()) ** 2).sum()
+        diag.r2[name] = float(1 - (resid ** 2).sum() / ss_tot) if ss_tot > 0 else float("nan")
+        if log:
+            smear = float(np.mean(np.exp(resid)))             # Duan (1983) smearing estimator
+            diag.smear.append(smear)
+            floor = float(np.exp(np.min(yp[idx])))
+        else:
+            pos = yp[idx][yp[idx] > 0]
+            floor = float(pos.min()) if len(pos) else 1e-12
+        fits += 1
+        # forecasts for targets t .. next refit - 1 use X of the session before each
+        s = np.arange(t - 1, min(t + cfg.har_refit_every, n) - 1)
+        s = s[feat_ok[s]]
+        z = beta[0] + X[s] @ beta[1:]
+        f = np.exp(z) * smear if log else z
+        floored += int((f < floor).sum())
+        F[s + 1] = np.maximum(f, floor)
     diag.fits[name] = fits
     diag.floored[name] = floored
     if beta is not None:
@@ -168,8 +161,9 @@ def _garch_sigma2(r2: np.ndarray, omega: float, alpha: float, beta: float, s0: f
     return y
 
 
-def fit_garch(r: np.ndarray) -> tuple[float, float, float]:
-    """Gaussian QMLE of a zero-mean GARCH(1,1) with variance targeting."""
+def fit_garch(r: np.ndarray, start: tuple | None = None) -> tuple[float, float, float]:
+    """Gaussian QMLE of a zero-mean GARCH(1,1) with variance targeting.
+    ``start`` = (alpha, beta) of the previous fit: one search from there replaces the three cold starts."""
     r2 = r ** 2
     v = float(np.mean(r2))
 
@@ -184,7 +178,9 @@ def fit_garch(r: np.ndarray) -> tuple[float, float, float]:
         return 0.5 * np.sum(np.log(s2) + r2 / s2)
 
     best = None
-    for a0, b0 in ((0.05, 0.90), (0.10, 0.80), (0.03, 0.95)):
+    cold = ((0.05, 0.90), (0.10, 0.80), (0.03, 0.95))
+    warm = start is not None and start[0] > 0.005 and start[1] > 0.3 and start[0] + start[1] < 0.99
+    for a0, b0 in ((start,) if warm else cold):
         res = minimize(nll, x0=[a0, b0], method="Nelder-Mead", options={"xatol": 1e-5, "fatol": 1e-6, "maxiter": 400})
         if best is None or res.fun < best.fun:
             best = res
@@ -216,7 +212,7 @@ def run_garch(oc: np.ndarray, cfg: ModelConfig, diag: ModelDiagnostics) -> np.nd
             idx = np.nonzero(obs[:t])[0]
             if len(idx) >= cfg.garch_min_train:
                 idx = idx[-cfg.garch_max_train:]
-                params = fit_garch(oc[idx])
+                params = fit_garch(oc[idx], params[1:] if params is not None else None)
                 om, a, b = params
                 s2 = float(np.mean(oc[idx] ** 2))
                 for u in range(idx[0], t):
@@ -234,8 +230,10 @@ def run_garch(oc: np.ndarray, cfg: ModelConfig, diag: ModelDiagnostics) -> np.nd
 
 
 # ----------------------------------------------------------------------------- driver
-def forecast_all(rv: np.ndarray, oc: np.ndarray, cfg: ModelConfig) -> tuple[dict, ModelDiagnostics]:
-    """Run every configured model. ``rv``/``oc`` are calendar-aligned with NaN for missing sessions."""
+def forecast_all(rv: np.ndarray, oc: np.ndarray, cfg: ModelConfig, panel: np.ndarray | None = None) -> tuple[dict, ModelDiagnostics]:
+    """Run every configured model. ``rv``/``oc`` are calendar-aligned with NaN for missing sessions.
+    ``panel`` holds the pooled model's forecasts for this stock; a single series (the market, a portfolio)
+    has none and is left with the per-series models."""
     diag = ModelDiagnostics()
     out = {}
     for name in cfg.models:
@@ -251,6 +249,9 @@ def forecast_all(rv: np.ndarray, oc: np.ndarray, cfg: ModelConfig) -> tuple[dict
             out[name] = forecast_loghar(rv, cfg, diag)
         elif name == "GARCH":
             out[name] = run_garch(oc, cfg, diag)
+        elif name == "PANEL":
+            if panel is not None:
+                out[name] = panel
         else:
             raise ValueError(f"unknown model {name}")
     return out, diag

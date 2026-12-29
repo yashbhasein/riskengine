@@ -6,7 +6,9 @@
     "dayfirst": false,
     "suspect_abs_return": 0.2,
     "suspect_overnight_return": 0.25,
-    "exclude_suspect_sessions": false
+    "exclude_suspect_sessions": true,
+    "market_symbols": null,
+    "market_instrument": null
   },
   "model": {
     "models": [
@@ -15,11 +17,13 @@
       "EWMA",
       "HAR",
       "LOGHAR",
-      "GARCH"
+      "GARCH",
+      "PANEL"
     ],
     "benchmark": "EWMA",
-    "primary": "LOGHAR",
+    "primary": "PANEL",
     "fallback_chain": [
+      "PANEL",
       "LOGHAR",
       "HAR",
       "EWMA"
@@ -33,7 +37,12 @@
     "har_month_max_missing": 2,
     "garch_min_train": 250,
     "garch_max_train": 1000,
-    "garch_refit_every": 63
+    "garch_refit_every": 63,
+    "panel_min_sessions": 250,
+    "panel_refit_every": 22,
+    "panel_min_obs": 500,
+    "panel_level_min": 60,
+    "panel_smear_prior": 100.0
   },
   "eval": {
     "eval_start": "2022-01-01",
@@ -58,7 +67,10 @@
     ],
     "dispersion_high": 0.693,
     "jump_share_high": 0.5,
-    "jump_level_pct": 90.0
+    "jump_level_pct": 90.0,
+    "range_window": 252,
+    "range_min_obs": 60,
+    "range_coverage": 0.8
   },
   "portfolio": {
     "corr_window": 126,

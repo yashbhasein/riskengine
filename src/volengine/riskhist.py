@@ -25,6 +25,16 @@ from scipy import stats
 from .portfolio import _shrink_psd
 
 Z95 = 1.6449
+ON_ELASTICITY = 0.75      # chosen on 2018-2021 data
+
+
+def overnight_variance(on_ret: pd.DataFrame, forecast: pd.DataFrame, window: int = 126) -> pd.DataFrame:
+    """Overnight variance expected before each session: the mean squared gap of the previous ``window``
+    sessions, scaled by how high the session's own intraday forecast is against its recent average.
+    Gaps widen when trading is volatile; the plain average only notices weeks later."""
+    base = (on_ret ** 2).shift(1).rolling(window, min_periods=20).mean()
+    rel = (forecast / forecast.rolling(window, min_periods=20).mean()).clip(0.2, 8.0)
+    return base * (rel ** ON_ELASTICITY).fillna(1.0)
 
 
 def load_panel(run_dir: str, symbols: list[str], window: int = 126) -> dict:
@@ -52,11 +62,12 @@ def load_panel(run_dir: str, symbols: list[str], window: int = 126) -> dict:
         oc[s] = fr["oc"].astype(float)
         on[s] = on[s].where(on[s].abs() < 0.25)
         _ = usable
+    if not fc:
+        return None
     idx = sorted(set().union(*[set(x.index) for x in fc.values()]))
     P = {k: pd.DataFrame(v).reindex(idx) for k, v in
          {"cc": cc, "fc": fc, "on": on, "oc": oc, "px": px}.items()}
-    # overnight variance known before session t: mean of squared gaps over the previous `window` sessions
-    P["onvar"] = (P["on"] ** 2).shift(1).rolling(window, min_periods=20).mean()
+    P["onvar"] = overnight_variance(P["on"], P["fc"], window)
     return P
 
 
@@ -70,6 +81,8 @@ def backtest_var(run_dir: str, positions: list[dict], window: int = 126, start: 
         qty[s] = qty.get(s, 0.0) + float(p["quantity"])
     syms = [s for s, q in qty.items() if q]
     P = load_panel(run_dir, syms, window)
+    if P is None:
+        return {"n_days": 0}
     syms = [s for s in syms if s in P["fc"].columns]
     dates = P["fc"].index
     q = np.array([qty[s] for s in syms])
@@ -83,7 +96,7 @@ def backtest_var(run_dir: str, positions: list[dict], window: int = 126, start: 
         val = q * PX[t - 1]                           # value at the previous close
         r = CC[t]
         ok = np.isfinite(var_i) & (var_i > 0) & np.isfinite(val) & np.isfinite(r)
-        if ok.sum() < max(3, int(0.6 * len(syms))):
+        if ok.sum() < min(len(syms), max(3, int(0.6 * len(syms)))):
             continue
         X = (CC if corr_source == "cc" else OC)[t - window:t][:, ok]
         C = pd.DataFrame(X).corr(min_periods=40).to_numpy()
@@ -93,9 +106,9 @@ def backtest_var(run_dir: str, positions: list[dict], window: int = 126, start: 
         pnl = float((val[ok] * np.expm1(r[ok])).sum())
         rows.append({"date": dates[t], "pnl": pnl, "sd": sd, "value": float(val[ok].sum()),
                      "covered_value": float(val[ok].sum()), "book_value": float(np.nansum(val)), "n": int(ok.sum())})
-    bt = pd.DataFrame(rows).set_index("date")
-    if bt.empty:
+    if not rows:
         return {"n_days": 0}
+    bt = pd.DataFrame(rows).set_index("date")
     bt["z"] = bt["pnl"] / bt["sd"]
     bt["var_normal"] = Z95 * bt["sd"]
     bt["exceed_normal"] = bt["pnl"] < -bt["var_normal"]
@@ -155,12 +168,22 @@ def stress_tests(run_dir: str, positions: list[dict], market: str = "NIFTYBEES",
         qty[s] = qty.get(s, 0.0) + float(p["quantity"])
     syms = [s for s, q in qty.items() if q]
     P = load_panel(run_dir, list(dict.fromkeys(syms + [market])))
+    if P is None:
+        return []
     CC, PX = P["cc"], P["px"]
     last_px = {s: PX[s].dropna().iloc[-1] for s in syms if s in PX and PX[s].notna().any()}
     val = {s: qty[s] * last_px[s] for s in last_px}
-    book = sum(val.values())
+    if not val:
+        return []
+    book = sum(abs(v) for v in val.values())          # gross: net would flip signs or explode for hedged books
     # beta of each holding to the market from all available history (for proxying missing days)
-    m = CC[market]
+    note = None
+    if market in CC:
+        m = CC[market]
+    else:                                              # no such instrument: use the run's own market series
+        fr = pd.read_csv(os.path.join(run_dir, "forecasts", "_MARKET_EW.csv.gz"), index_col="date", parse_dates=["date"])
+        m = fr["oc"].astype(float).reindex(CC.index)
+        note = f"{market} is not in this run: market = equal-weighted proxy, open-to-close only"
     beta, beta_dn = {}, {}
     for s in val:
         x = pd.concat([CC[s], m], axis=1).dropna()
@@ -199,4 +222,7 @@ def stress_tests(run_dir: str, positions: list[dict], market: str = "NIFTYBEES",
                      "pnl_ordinary_pct": pnl_ord / book, "proxied": 0,
                      "note": "range: ordinary beta (milder) to downside beta measured on the market's falling days (worse)",
                      "worst": sorted(lines, key=lambda l: l["pnl"])[:5]})
+    if note:
+        for s in scen:
+            s["note"] = "; ".join(x for x in (s.get("note"), note) if x)
     return sorted(scen, key=lambda s: s["pnl"])

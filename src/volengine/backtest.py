@@ -18,6 +18,7 @@ from . import __version__
 from .config import BARS_PER_SESSION, EngineConfig
 from .data import (NeedFullReload, file_fingerprint, head_hash, list_data_files, load_stock,
                    load_stock_incremental, symbol_from_path)
+from . import panel
 from .evaluate import summarise
 from .models import forecast_all
 from .risk_filter import apply_filter
@@ -109,10 +110,10 @@ def build_frame(daily: pd.DataFrame, calendar: pd.DatetimeIndex) -> pd.DataFrame
     return fr
 
 
-def run_models_and_filter(fr: pd.DataFrame, cfg: EngineConfig) -> tuple[pd.DataFrame, dict]:
+def run_models_and_filter(fr: pd.DataFrame, cfg: EngineConfig, panel_fc: np.ndarray | None = None) -> tuple[pd.DataFrame, dict]:
     rv = fr["rv"].to_numpy(float)
     oc = fr["oc"].to_numpy(float) if "oc" in fr else np.full(len(fr), np.nan)
-    F, diag = forecast_all(rv, oc, cfg.model)
+    F, diag = forecast_all(rv, oc, cfg.model, panel_fc)
     for m, f in F.items():
         fr[f"F_{m}"] = f
     filt = apply_filter(fr, cfg.model, cfg.filter)
@@ -120,14 +121,27 @@ def run_models_and_filter(fr: pd.DataFrame, cfg: EngineConfig) -> tuple[pd.DataF
     return fr, dataclasses.asdict(diag)
 
 
+def _panel_stats(args):
+    """One stock's contribution to the pooled regression (small matrices, not data)."""
+    sym, cache_dir, calendar_ns, cfg_dict, mrv, moc = args
+    cfg = EngineConfig.from_dict(cfg_dict)
+    calendar = pd.DatetimeIndex(pd.to_datetime(calendar_ns))
+    daily = pd.read_csv(os.path.join(cache_dir, f"{sym}.csv.gz"), index_col="date", parse_dates=["date"])
+    return panel.block_stats(*panel.features(daily, calendar, mrv, moc, cfg.model), cfg.model)
+
+
 def _pass2(args):
-    sym, cache_dir, out_dir, calendar_ns, cfg_dict = args
+    sym, cache_dir, out_dir, calendar_ns, cfg_dict, pooled = args
     cfg = EngineConfig.from_dict(cfg_dict)
     calendar = pd.DatetimeIndex(pd.to_datetime(calendar_ns))
     cpath = os.path.join(cache_dir, f"{sym}.csv.gz")
     daily = pd.read_csv(cpath, index_col="date", parse_dates=["date"])
     fr = build_frame(daily, calendar)
-    fr, diag = run_models_and_filter(fr, cfg)
+    pf = None
+    if pooled is not None:
+        pm, mrv, moc = pooled
+        pf = panel.predict(*panel.features(daily, calendar, mrv, moc, cfg.model), pm, cfg.model)
+    fr, diag = run_models_and_filter(fr, cfg, pf)
     fr.to_csv(os.path.join(out_dir, "forecasts", f"{sym}.csv.gz"))
     diag.pop("smear", None)
     return sym, diag
@@ -284,7 +298,17 @@ def run(data_dir: str, out_dir: str, cfg: EngineConfig | None = None, workers: i
     del accs
 
     # ---------------- pass 2: models + filter
-    jobs2 = [(s, cache_dir, out_dir, [str(d.date()) for d in calendar_ext], cfg_dict) for s in ok_syms + [MARKET]]
+    cal_s = [str(d.date()) for d in calendar_ext]
+    pooled = None
+    if "PANEL" in cfg.model.models:
+        md = pd.read_csv(os.path.join(cache_dir, f"{MARKET}.csv.gz"), index_col="date", parse_dates=["date"])
+        mrv, moc = panel.market_arrays(md, calendar_ext)
+        stats = _map(_panel_stats, [(s, cache_dir, cal_s, cfg_dict, mrv, moc) for s in ok_syms], workers, "pooled model")
+        pm = panel.solve(stats, cfg.model)
+        del stats
+        pm.save(os.path.join(out_dir, "panel_model.npz"))
+        pooled = (pm, mrv, moc)
+    jobs2 = [(s, cache_dir, out_dir, cal_s, cfg_dict, pooled if s != MARKET else None) for s in ok_syms + [MARKET]]
     diags = dict(_map(_pass2, jobs2, workers, "pass 2"))
 
     # ---------------- evaluation
@@ -311,7 +335,8 @@ def run(data_dir: str, out_dir: str, cfg: EngineConfig | None = None, workers: i
         last_obs = fr.index[np.isfinite(fr["rv"].to_numpy(float))]
         latest.append({"symbol": s, "for_session": str(fr.index[-1].date()),
                        "last_observed": str(last_obs[-1].date()) if len(last_obs) else "",
-                       "status": row["status"], "vol_ann_pct": row["vol_ann_pct"], "level_pct": row["level_pct"],
+                       "status": row["status"], "vol_ann_pct": row["vol_ann_pct"],
+                       "vol_low_pct": row["vol_low_pct"], "vol_high_pct": row["vol_high_pct"], "level_pct": row["level_pct"],
                        "primary_model": row["primary_model"], "dispersion": row["dispersion"],
                        "health_rel_qlike": row["health_rel_qlike"], "health_calib": row["health_calib"],
                        "reasons": row["reasons"]})

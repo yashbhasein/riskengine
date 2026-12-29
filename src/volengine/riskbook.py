@@ -28,8 +28,11 @@ import numpy as np
 import pandas as pd
 
 from .portfolio import _shrink_psd
+from .riskhist import overnight_variance
 
 Z95, ES95 = 1.6449, 2.0627
+Z99 = 2.3263
+MAIN_MODELS = ("PANEL", "LOGHAR")       # forecasts that count as main-model quality; HAR and EWMA are fallbacks
 
 DEFAULT_LIMITS = [
     {"id": "vol_vs_market", "label": "Book volatility vs market", "scope": "book", "max": 1.5, "unit": "x"},
@@ -40,6 +43,24 @@ DEFAULT_LIMITS = [
     {"id": "low_confidence", "label": "Value without a main-model forecast", "scope": "book", "max": 25.0, "unit": "%"},
     {"id": "review_order", "label": "New order in a REVIEW name above", "scope": "order", "max": 25000.0, "unit": "Rs"},
 ]
+
+
+def _num(x, nd: int = 2):
+    return None if x is None or pd.isna(x) else round(float(x), nd)
+
+
+def apply_positions(snap: dict, positions: list) -> None:
+    """Put a book into a snapshot. A price that comes with a holding (the broker's last traded price) is
+    newer than the last candle, so it is used to value the book."""
+    snap["positions"] = positions
+    for p in positions:
+        d, px = snap["instruments"].get(str(p["symbol"]).upper()), _num(p.get("price"), 4)
+        if d is None:
+            continue
+        if px and px > 0:
+            d.update(price=px, price_source="holdings")
+        if p.get("sector"):
+            d["sector"] = p["sector"]
 
 
 # ----------------------------------------------------------------------------------------------- snapshot
@@ -69,9 +90,8 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
             continue
         nxt, past = fr.iloc[-1], fr.iloc[:-1]
         f_intra = float(nxt["F_primary"]) if pd.notna(nxt["F_primary"]) else float("nan")
-        on = past["on_ret"].iloc[-window:] if "on_ret" in past else pd.Series(dtype=float)
-        on = on[on.abs() < 0.25].dropna()
-        on_var = float((on ** 2).mean()) if len(on) >= 20 else float("nan")
+        on = fr["on_ret"].where(fr["on_ret"].abs() < 0.25) if "on_ret" in fr else pd.Series(np.nan, index=fr.index)
+        on_var = float(overnight_variance(on, fr["F_primary"].astype(float), window).iloc[-1])
         daily = pd.read_csv(os.path.join(cdir, f"{s}.csv.gz"), index_col="date", parse_dates=["date"]) \
             if os.path.exists(os.path.join(cdir, f"{s}.csv.gz")) else pd.DataFrame()
         price = float(daily["last_close"].dropna().iloc[-1]) if "last_close" in daily and daily["last_close"].notna().any() else float("nan")
@@ -102,6 +122,7 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
             "level_pct": None if pd.isna(nxt["level_pct"]) else round(float(nxt["level_pct"]), 1),
             "var_intraday": f_intra, "var_overnight": on_var, "var_total": total,
             "vol_ann_pct": round(math.sqrt(total * 252) * 100, 2) if np.isfinite(total) else None,
+            "vol_low_pct": _num(nxt.get("vol_low_pct")), "vol_high_pct": _num(nxt.get("vol_high_pct")),   # intraday
             "move_1sd_pct": round(math.sqrt(total) * 100, 2) if np.isfinite(total) else None,
             "beta": None if not np.isfinite(beta) else round(beta, 3),
             "beta_down": None if not np.isfinite(beta_down) else round(beta_down, 3),
@@ -125,10 +146,11 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
                         for s, d in inst.items()},
         "corr": {"symbols": names, "matrix": [[round(float(v), 4) for v in row] for row in C]},
         "positions": positions or [], "limits": limits or DEFAULT_LIMITS,
-        "notes": ["1-day risk = forecast intraday variance + overnight variance from the stock's own gaps",
+        "notes": ["1-day risk = forecast intraday variance + overnight variance from the stock's own gaps, scaled by the forecast",
                   "VaR and expected shortfall use the normal approximation",
                   "correlations: daily open-to-close returns, last %d sessions, shrunk 20%% toward the average" % window],
     }
+    apply_positions(snap, positions or [])
     if extra:
         snap.update(extra)
     return snap
@@ -149,17 +171,25 @@ class RiskModel:
 
     def book_risk(self, positions: Iterable[dict], group_by: Iterable[str] = ("sector",)) -> dict:
         """positions: dicts with symbol, quantity (and any tags). Returns book-level risk numbers."""
-        agg = {}
-        tags = {}
+        group_by = [group_by] if isinstance(group_by, str) else list(group_by)
+        if "sector" not in group_by:
+            group_by.append("sector")                 # the sector limit needs it whatever the caller groups by
+        agg, tags, lots = {}, {}, {}
         for p in positions:
-            s = str(p["symbol"]).upper()
-            agg[s] = agg.get(s, 0.0) + float(p["quantity"])
-            tags.setdefault(s, {}).update({k: v for k, v in p.items() if k not in ("symbol", "quantity")})
+            s, q = str(p["symbol"]).upper(), float(p["quantity"])
+            if not math.isfinite(q):
+                raise ValueError(f"{s}: quantity must be a finite number")
+            agg[s] = agg.get(s, 0.0) + q
+            t = {k: v for k, v in p.items() if k not in ("symbol", "quantity")}
+            lots.setdefault(s, []).append((q, t))
+            for k, v in t.items():                    # shown on the symbol's row; groups use each lot's own tag
+                old = tags.setdefault(s, {}).get(k, v)
+                tags[s][k] = v if old == v else "Multiple"
         rows, uncovered = [], []
         agg = {s: q for s, q in agg.items() if abs(q) > 1e-12}     # a fully sold position drops out
         for s, q in agg.items():
             d = self.inst.get(s)
-            price = (d or {}).get("price")
+            price = (d or {}).get("price") or _num(tags.get(s, {}).get("price"), 4)
             value = q * price if price else None
             sig = self.sigma(s)
             if d is None or value is None or sig is None or s not in self.idx:
@@ -180,8 +210,9 @@ class RiskModel:
         var = float(s_vec @ cov_s)
         sd = math.sqrt(max(var, 0.0))
         net = float(v.sum())
+        expo = float(np.abs(v).sum())                 # ratios use gross exposure: equal to net for a long-only book
         rc = s_vec * cov_s / var if var > 0 else np.zeros(len(rows))
-        beta = sum(r["value"] * (self.inst[r["symbol"]]["beta"] or 0.0) for r in rows) / net if net else float("nan")
+        beta = sum(r["value"] * (self.inst[r["symbol"]]["beta"] or 0.0) for r in rows) / expo
         msig = self.sigma(self.market)
         # market share of risk from the SAME correlation model as the VaR: squared correlation of the book
         # with the market instrument (R-squared), so it is consistent and stays within 0-100%
@@ -191,34 +222,43 @@ class RiskModel:
             sys_var = float((s_vec @ rho_m) ** 2)
         else:
             sys_var = float("nan")
-        conf = sum(abs(r["value"]) for r in rows if self.inst[r["symbol"]]["model"] in ("LOGHAR",))
+        conf = sum(abs(r["value"]) for r in rows if self.inst[r["symbol"]]["model"] in MAIN_MODELS)
+        cal = self.snap.get("calibration") or {}
+        k, kes = float(cal.get("k95", Z95)), float(cal.get("es_mult", ES95))
         per = []
-        for r, c in zip(rows, rc):
+        for r, c, mg in zip(rows, rc, cov_s / sd if sd > 0 else np.zeros(len(rows))):
             d = self.inst[r["symbol"]]
-            per.append({"symbol": r["symbol"], "value": r["value"], "weight": r["value"] / net if net else None,
-                        "risk_share": float(c), "vol_ann_pct": d["vol_ann_pct"], "status": d["status"],
+            per.append({"symbol": r["symbol"], "value": r["value"], "weight": r["value"] / expo,
+                        "risk_share": float(c), "component_var95": float(c) * k * sd,
+                        # change in 1-day VaR for each Rs 1,000 added to the position
+                        "marginal_var95_per_1000": float(mg * r["sigma"] * k * 1000), "vol_ann_pct": d["vol_ann_pct"], "status": d["status"],
                         "beta": d["beta"], "adv_pct": (abs(r["value"]) / d["adv_value"] * 100) if d.get("adv_value") else None,
-                        **{k: r.get(k) for k in tags.get(r["symbol"], {})}})
+                        **{g: r.get(g) for g in tags.get(r["symbol"], {})}})
         groups = {}
         for g in group_by:
             acc = {}
             for p in per:
-                key = p.get(g) or (self.inst[p["symbol"]].get(g) if g == "sector" else None) or "Untagged"
-                a = acc.setdefault(key, {"value": 0.0, "risk_share": 0.0, "n": 0})
-                a["value"] += p["value"]
-                a["risk_share"] += p["risk_share"]
-                a["n"] += 1
+                # one symbol can belong to several members or strategies: split it by quantity held
+                seen = set()
+                for q, t in lots[p["symbol"]]:
+                    key = t.get(g) or (self.inst[p["symbol"]].get(g) if g == "sector" else None) or "Untagged"
+                    a = acc.setdefault(key, {"value": 0.0, "risk_share": 0.0, "n": 0})
+                    part = q / agg[p["symbol"]]
+                    a["value"] += p["value"] * part
+                    a["risk_share"] += p["risk_share"] * part
+                    a["n"] += key not in seen
+                    seen.add(key)
             groups[g] = acc
-        cal = self.snap.get("calibration") or {}
-        k, kes = float(cal.get("k95", Z95)), float(cal.get("es_mult", ES95))
         beta_dn = sum(r["value"] * (self.inst[r["symbol"]].get("beta_down") or self.inst[r["symbol"]]["beta"] or 0.0)
-                      for r in rows) / net if net else float("nan")
+                      for r in rows) / expo
         out.update({
-            "net_value": net, "sd_1d": sd, "vol_ann_pct": sd / abs(net) * math.sqrt(252) * 100 if net else None,
-            "var95": k * sd, "es95": kes * sd, "var95_pct": k * sd / abs(net) * 100 if net else None,
+            "net_value": net, "sd_1d": sd, "vol_ann_pct": sd / expo * math.sqrt(252) * 100,
+            "var95": k * sd, "es95": kes * sd, "var95_pct": k * sd / expo * 100,
+            # 99%: normal quantile, widened by the same factor the 95% calibration found
+            "var99": Z99 * max(k / Z95, 1.0) * sd, "var95_10d": k * sd * math.sqrt(10),
             "var95_normal": Z95 * sd, "k95": k, "es_mult": kes, "beta_down": beta_dn,
             "beta": beta, "market_vol_ann_pct": msig * math.sqrt(252) * 100 if msig else None,
-            "vol_vs_market": (sd / abs(net)) / msig if (msig and net) else None,
+            "vol_vs_market": (sd / expo) / msig if msig else None,
             "market_share": min(sys_var / var, 1.0) if var > 0 and np.isfinite(sys_var) else None,
             "diversification": float(np.abs(s_vec).sum() / sd) if sd > 0 else None,
             "main_model_value_pct": conf / sum(abs(r["value"]) for r in rows) * 100,
@@ -274,6 +314,27 @@ class RiskModel:
                 notes.append(f"{t['symbol']} has only {d.get('hist_sessions', 0)} sessions of history: forecast is a fallback")
         return {"before": before, "after": after, "limits_before": self.check_limits(before),
                 "limits_after": self.check_limits(after), "notes": notes}
+
+    def hedge(self, positions: list, instrument: Optional[str] = None) -> dict:
+        """How much of the hedging instrument would minimise the book's 1-day risk, and what is left after.
+        Information only: the amount comes from the same correlations and forecasts as the VaR."""
+        h = str(instrument or self.market).upper()
+        price, sh = (self.inst.get(h) or {}).get("price"), self.sigma(h)
+        if not price or not sh or h not in self.idx:
+            raise ValueError(f"{h}: no price, forecast or correlation, cannot be used as a hedge")
+        positions = list(positions)
+        before = self.book_risk(positions)
+        if "sd_1d" not in before:
+            raise ValueError("no position in the book has a forecast")
+        cov = sum(p["value"] * self.sigma(p["symbol"]) * sh * self.C[self.idx[p["symbol"]], self.idx[h]]
+                  for p in before["positions"])
+        qty = -cov / sh ** 2 / price
+        after = self.book_risk(positions + [{"symbol": h, "quantity": qty}])
+        keys = ("sd_1d", "var95", "es95")
+        left = {k: after.get(k, 0.0) for k in keys}                 # a book that is only the hedge nets to nothing
+        return {"instrument": h, "quantity": qty, "value": qty * price, "before": {k: before[k] for k in keys},
+                "after": left, "var_reduction_pct": (1 - left["var95"] / before["var95"]) * 100 if before["var95"] else 0.0,
+                "note": "minimum-variance amount for one day; information, not an order"}
 
     def strategy_check(self, strat: dict, positions: Optional[list] = None) -> dict:
         """Generic pre-session check. strat: instruments[], exposure ('long','short','neutral',
