@@ -1,0 +1,9 @@
+# Google login: every request goes through oauth2-proxy first.
+{$DOMAIN} {
+	header {
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	reverse_proxy login:4180
+}

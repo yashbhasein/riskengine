@@ -19,5 +19,6 @@ _cache/
 club_positions*.csv
 *positions_private*.csv
 .env
+.env.*
 *.env
 secrets*

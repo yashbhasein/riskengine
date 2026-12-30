@@ -102,6 +102,20 @@ The https certificate is created and renewed automatically. Check that `https://
 
 If the WSC site uses the API, call it from WSC's **server**, never from browser code: anything in the page would reveal the password to every visitor.
 
+### Other ways to go public
+
+`deploy/weblogin` has two alternatives to the shared password. Use only one of the three at a time, since each needs ports 80 and 443. Do steps 1 and 2 above, start the API (`docker compose up -d` in `deploy`), then:
+
+```bash
+cd ~/riskengine/deploy/weblogin
+echo "DOMAIN=risk.example.org" > .env
+```
+
+- **Google login** (`google.yaml`): only the Google accounts you list get in. In Google Cloud, create an OAuth client of type Web application with the redirect address `https://DOMAIN/oauth2/callback`, then run `./set-google-login.sh` and `docker compose -f google.yaml up -d`.
+- **No login** (`public.yaml`): `docker compose -f public.yaml up -d`. Anyone can then see the holdings, their quantities and the risk numbers, so use it only if everyone whose holdings they are agrees.
+
+To take the site offline, run the same command with `down` in place of `up -d`.
+
 ## Day to day
 
 | To | Run, in `riskengine/deploy` |

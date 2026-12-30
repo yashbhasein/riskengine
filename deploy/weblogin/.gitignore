@@ -1,0 +1,4 @@
+# the Google client secret and the allowed accounts stay on the server
+.env
+*.env
+emails.txt

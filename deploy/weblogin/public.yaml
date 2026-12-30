@@ -1,0 +1,13 @@
+# Public https address WITHOUT a login. Stop it with: docker compose -f public.yaml down
+name: weblogin
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN:?set DOMAIN in deploy/weblogin/.env}" }
+    volumes: ["./Caddyfile.public:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    networks: [riskengine]
+volumes: { caddy_data: {} }
+networks:
+  riskengine: { name: riskengine_default, external: true }

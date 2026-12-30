@@ -1,0 +1,29 @@
+# Public https address with Google login: caddy -> login (oauth2-proxy) -> the riskengine API
+name: weblogin
+services:
+  login:
+    image: quay.io/oauth2-proxy/oauth2-proxy@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    restart: unless-stopped
+    env_file: [google.env]
+    environment:
+      OAUTH2_PROXY_PROVIDER: google
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: http://api:8766
+      OAUTH2_PROXY_REDIRECT_URL: "https://${DOMAIN:?set DOMAIN in deploy/weblogin/.env}/oauth2/callback"
+      OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE: /emails.txt
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_API_ROUTES: ^/api/
+    volumes: ["./emails.txt:/emails.txt:ro"]
+    networks: [riskengine]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN:?set DOMAIN in deploy/weblogin/.env}" }
+    volumes: ["./Caddyfile.google:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    networks: [riskengine]
+volumes: { caddy_data: {} }
+networks:
+  riskengine: { name: riskengine_default, external: true }
