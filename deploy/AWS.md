@@ -116,6 +116,30 @@ echo "DOMAIN=risk.example.org" > .env
 
 To take the site offline, run the same command with `down` in place of `up -d`.
 
+## Automatic updates
+
+A push to `main` runs the tests on GitHub (Actions tab). If they pass, GitHub signals the server, which fetches `main`, builds it, tries it beside the running version, switches over and recalculates from the prices it already has. If a step fails, the old version stays. The page header shows the version that made the page: the first 7 characters of the commit.
+
+So to deploy, just push to `main`. The holdings, `.env`, `deploy/weblogin` and the systemd files are not updated this way.
+
+**Anyone who can push to `main` can run code on the server that holds the broker token.** Keep that list short; requiring a reviewed pull request (GitHub, Settings, Branches) is a good safeguard.
+
+To set it up, with the site running from `deploy/weblogin` and the address in `.github/workflows/deploy.yml` set to yours:
+
+```bash
+mkdir -p ~/riskengine-update/signal
+cd ~/riskengine/deploy/update && docker compose up -d
+sudo cp riskengine-update.* /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now riskengine-update.path riskengine-update.timer
+```
+
+| To | Run |
+|---|---|
+| See what the last updates did | `journalctl -u riskengine-update -n 40` |
+| Look for an update now | `sudo systemctl start riskengine-update` |
+| Retry a version that failed | `FORCE=1 ~/riskengine/deploy/update/update.sh` |
+| Turn automatic updates off | `sudo systemctl disable --now riskengine-update.path riskengine-update.timer` |
+
 ## Day to day
 
 | To | Run, in `riskengine/deploy` |
@@ -123,7 +147,7 @@ To take the site offline, run the same command with `down` in place of `up -d`.
 | See last night's run | `journalctl -u riskengine-nightly -n 60` |
 | Run it now | `docker compose run --rm nightly` |
 | Change the holdings | Replace `data/positions.csv`, then run it now |
-| Install an update | `git pull && docker compose build && docker compose up -d` (add `--profile public` after `compose` in the last command if you use step 7) |
+| Install an update by hand | `git pull && docker compose build && docker compose up -d` (add `--profile public` after `compose` in the last command if you use step 7) |
 | Stop everything | `docker compose --profile public down` |
 
 If a night fails, the site keeps showing the last good numbers, and the page warns when they were made for a past session. Nobody is notified, so check the page or the log now and then.

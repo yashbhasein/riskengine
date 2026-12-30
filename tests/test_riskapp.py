@@ -63,3 +63,10 @@ console.log(JSON.stringify([startBook(old,false,now),startBook(old,true,now),sta
     new, same, first = json.loads(subprocess.run(["node", str(tmp_path / "s.js")], capture_output=True, text=True).stdout)
     assert new == [{"symbol": "A", "quantity": 5, "member": "M"}, {"symbol": "B", "quantity": 2}]
     assert [p["quantity"] for p in same] == [1, 9] and [p["quantity"] for p in first] == [5, 2]
+
+
+def test_page_shows_the_version(tmp_path, monkeypatch):
+    monkeypatch.setenv("RISKENGINE_VERSION", "abc1234<b>")
+    out = tmp_path / "risk.html"
+    build_html({}, str(out))
+    assert "version abc1234b<" in out.read_text(encoding="utf-8")

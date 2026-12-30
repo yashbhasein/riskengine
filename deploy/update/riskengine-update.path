@@ -1,0 +1,8 @@
+[Unit]
+Description=Update riskengine when GitHub signals
+
+[Path]
+PathExists=/home/ubuntu/riskengine-update/signal/requested
+
+[Install]
+WantedBy=multi-user.target

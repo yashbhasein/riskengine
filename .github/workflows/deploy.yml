@@ -1,0 +1,29 @@
+# Every push and pull request runs the tests. When they pass on main, the server is told to look for updates.
+# The signal carries no code and no secret: the server fetches main itself and checks that this job passed.
+name: Test and deploy
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+
+jobs:
+  tests:                       # deploy/update/update.sh looks for a check with this name
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -c deploy/constraints.txt numpy pandas scipy pytest pytest-xdist
+      - run: python -m pytest -q -n auto tests
+        env: { PYTHONPATH: src }
+
+  signal:
+    name: tell the server
+    needs: tests
+    if: github.event_name == 'push' && github.repository == 'yashbhasein/riskengine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -fsS --max-time 20 --retry 5 --retry-all-errors -X POST https://wscrisk.duckdns.org/hooks/deploy

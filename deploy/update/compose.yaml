@@ -1,0 +1,18 @@
+# The listener behind https://DOMAIN/hooks/deploy. It has no access to the holdings, the token or Docker.
+name: riskengine-update
+services:
+  signal:
+    image: riskengine
+    command: ["python", "-I", "/listener.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    pids_limit: 64
+    volumes:
+      - ./listener.py:/listener.py:ro
+      - ${HOME}/riskengine-update/signal:/signal
+    networks: [riskengine]
+networks:
+  riskengine: { name: riskengine_default, external: true }

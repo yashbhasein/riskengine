@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The evening job: fetch today's candles -> refresh the forecasts -> rebuild the risk snapshot and page.
+# With SKIP_FETCH=1 it only recalculates from the candles already here (used after a code update).
 # If a step fails the job stops there, and the API keeps serving the last good snapshot.
 set -euo pipefail
 
@@ -9,7 +10,7 @@ LIVE=/data/live RUN=/data/run RISK=/data/risk POSITIONS=/data/positions.csv
 log()  { echo "[nightly] $*"; }
 fail() { log "FAILED: $*" >&2; exit 1; }
 
-[ -n "${UPSTOX_ACCESS_TOKEN:-}" ] || fail "UPSTOX_ACCESS_TOKEN is empty (set it in deploy/.env)"
+[ -n "${SKIP_FETCH:-}${UPSTOX_ACCESS_TOKEN:-}" ] || fail "UPSTOX_ACCESS_TOKEN is empty (set it in deploy/.env)"
 [ -s "$POSITIONS" ] || fail "no holdings file: put it at deploy/data/positions.csv"
 mkdir -p "$LIVE" "$RUN" "$RISK" 2>/dev/null || true
 for d in /data "$LIVE" "$RUN" "$RISK"; do
@@ -28,6 +29,7 @@ PY
 
 fetch() { volengine live-fetch --broker upstox --live-dir "$LIVE" "$@"; }
 
+if [ -z "${SKIP_FETCH:-}" ]; then
 # The market instrument goes first: if even that fails, the token or the network is the problem.
 log "fetching $MARKET"
 fetch --symbols "$MARKET" || fail "could not fetch $MARKET: check the Upstox token and the network"
@@ -41,6 +43,7 @@ log "fetching holdings"
 fetch --symbols "$held" || log "WARNING: some holdings could not be fetched, see above"
 log "fetching the rest of the universe"
 fetch || log "WARNING: some stocks could not be fetched, see above"
+fi
 
 # Live use needs data after the research cut-off, hence --unseal-holdout. Same output folder every
 # night, so only new rows are parsed.

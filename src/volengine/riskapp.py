@@ -7,11 +7,14 @@ the same calls would go to the risk API (`volengine risk-api`) instead.
 from __future__ import annotations
 
 import json
+import os
+import re
 
 
 def build_html(snapshot: dict, out_path: str, title: str = "WSC Risk") -> str:
     data = json.dumps(snapshot, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
-    html = TEMPLATE.replace("/*__SNAP__*/", data).replace("__TITLE__", title)
+    version = re.sub(r"[^\w.-]", "", os.environ.get("RISKENGINE_VERSION", "dev"))
+    html = TEMPLATE.replace("/*__SNAP__*/", data).replace("__TITLE__", title).replace("__VERSION__", version)
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(html)
     return out_path
@@ -77,7 +80,7 @@ button.ghost{background:none;color:var(--ink2);border:1px solid var(--line)}
 .rng{position:relative;height:18px;border-radius:5px;background:var(--panel2)}.rng i{position:absolute;top:5px;height:8px;border-radius:4px;background:var(--weight)}.rng b{position:absolute;top:1px;width:3px;height:16px;margin-left:-1px;border-radius:2px;background:var(--tealhi)}
 @media(max-width:600px){.bar{grid-template-columns:84px minmax(0,1fr) 92px}table{font-size:13px}}
 </style></head><body>
-<header><div class="logo">WSC <span>Risk</span> <span class="note">prototype</span></div><div class="asof" id="asof"></div></header>
+<header><div class="logo">WSC <span>Risk</span> <span class="note">prototype · version __VERSION__</span></div><div class="asof" id="asof"></div></header>
 <nav id="tabs"></nav>
 <main id="main"></main>
 <script>

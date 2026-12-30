@@ -1,0 +1,8 @@
+[Unit]
+Description=Look for a riskengine update before the evening run, in case a signal was lost
+
+[Timer]
+OnCalendar=Mon..Fri 15:50 Asia/Kolkata
+
+[Install]
+WantedBy=timers.target

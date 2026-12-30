@@ -5,5 +5,10 @@
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
 	}
-	reverse_proxy login:4180
+	handle /hooks/deploy {
+		reverse_proxy signal:8080        # deploy/update: "look for updates", nothing more
+	}
+	handle {
+		reverse_proxy login:4180
+	}
 }

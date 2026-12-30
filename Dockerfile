@@ -23,5 +23,9 @@ COPY --chmod=755 deploy/nightly.sh /usr/local/bin/nightly.sh
 RUN useradd --uid 1000 --create-home app && mkdir /data && chown app /data
 USER app
 
+# Shown on the page. Last, so that a new version does not rebuild the layers above.
+ARG VERSION=dev
+ENV RISKENGINE_VERSION=$VERSION
+
 EXPOSE 8766
 CMD ["volengine", "risk-api", "--snapshot", "/data/risk/snapshot.json", "--host", "0.0.0.0", "--port", "8766"]
