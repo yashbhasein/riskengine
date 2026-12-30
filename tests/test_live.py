@@ -74,6 +74,25 @@ def test_update_folder_is_incremental_and_engine_reads_it(tmp_path):
     assert r.sessions_complete == 3 and r.rows_duplicate_ts == 0
 
 
+def test_stock_listed_after_history_start(tmp_path):
+    fake = FakeUpstox(["2025-03-03", "2025-03-04"])      # the first requests cover months without candles
+    src = live.UpstoxSource("T0KEN", rate_per_sec=1000, opener=fake)
+    rep = live.update_folder(src, ["ABC"], str(tmp_path), "2025-01-01", end=dt.date(2025, 3, 4))
+    assert rep["status"].iloc[0] == "ok", rep["message"].iloc[0]
+    assert rep["rows_added"].iloc[0] == 150
+    assert live.last_timestamp(str(tmp_path / "ABC.csv")) == pd.Timestamp("2025-03-04 15:25")
+
+
+def test_kotak_months_without_candles():
+    class Client:
+        def historical_data(self, neosymbol, interval, from_date, to_date):
+            day = [c[:6] for c in _session("2025-03-03")] if from_date <= "2025-03-03" <= to_date else []
+            return {"data": {"candles": day}}
+    src = live.KotakSource(Client(), {"ABC": "nse_cm|1"}, interval="5min", rate_per_sec=1000)
+    df = src.fetch("ABC", dt.date(2025, 1, 1), dt.date(2025, 3, 4))
+    assert len(df) == 75 and pd.api.types.is_datetime64_any_dtype(df["ts"])
+
+
 def test_kotak_parse_and_resample():
     rows = []
     t0 = pd.Timestamp("2025-03-03 09:15")

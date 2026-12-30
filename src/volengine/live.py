@@ -61,6 +61,13 @@ def _date_chunks(start: dt.date, end: dt.date, days: int) -> list[tuple[dt.date,
     return out
 
 
+def _join(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """Join the candles of several requests. Requests without candles (the months before a stock was listed)
+    are left out: their untyped columns would turn the timestamps into plain objects."""
+    frames = [f for f in frames if not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["ts"] + COLS[1:])
+
+
 def resample_to_5min(df: pd.DataFrame) -> pd.DataFrame:
     """1-minute (or finer) candles -> 5-minute candles labelled by their START time (09:15, 09:20, ...)."""
     if df.empty:
@@ -168,7 +175,7 @@ class UpstoxSource:
         if end >= pd.Timestamp.now(tz=IST).date():
             # today's candles come from the intraday endpoint
             frames.append(self._parse(self._get(f"{self.BASE}/historical-candle/intraday/{enc}/minutes/5")))
-        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["ts"] + COLS[1:])
+        df = _join(frames)
         return df.drop_duplicates("ts").sort_values("ts").reset_index(drop=True)
 
     @staticmethod
@@ -254,7 +261,7 @@ class KotakSource:
             if raw_hook:
                 raw_hook(res)
             frames.append(self._parse(res))
-        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["ts", "open", "high", "low", "close", "volume"])
+        df = _join(frames)
         df = df.drop_duplicates("ts").sort_values("ts")
         return resample_to_5min(df) if self.interval != "5min" else df.reset_index(drop=True)
 
