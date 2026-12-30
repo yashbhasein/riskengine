@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the riskengine evening update after the NSE close
+
+[Timer]
+OnCalendar=Mon..Fri 16:15 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

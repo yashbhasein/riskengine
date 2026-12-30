@@ -1,0 +1,9 @@
+# Only what the image needs. Holdings, candles and secrets must never be copied into it.
+*
+!pyproject.toml
+!README.md
+!src
+!deploy/constraints.txt
+!deploy/nightly.sh
+**/__pycache__
+**/*.egg-info

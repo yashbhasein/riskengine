@@ -1,0 +1,58 @@
+# docker compose up -d                       the API, reachable only from the server itself
+# docker compose run --rm nightly            the evening job, once
+# docker compose --profile public up -d      also a public https address with a password
+name: riskengine
+
+x-app: &app
+  image: riskengine
+  build:
+    context: ..
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logs
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  api:
+    <<: *app
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - ./data/risk:/data/risk:ro            # results only: the API cannot see the candles or the broker token
+    ports:
+      - "127.0.0.1:8766:8766"                # never 0.0.0.0: the API itself has no login
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8766), 3).close()"]
+      interval: 60s
+      timeout: 5s
+      start_period: 15s
+
+  nightly:
+    <<: *app
+    profiles: [job]
+    command: ["nightly.sh"]
+    environment:
+      UPSTOX_ACCESS_TOKEN: ${UPSTOX_ACCESS_TOKEN:-}
+      MARKET: ${MARKET:-NIFTY}
+      WORKERS: ${WORKERS:-2}
+    volumes:
+      - ./data:/data
+
+  proxy:
+    image: caddy:2-alpine
+    profiles: [public]
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      WEB_USER: ${WEB_USER:-}
+      WEB_PASSWORD_HASH: ${WEB_PASSWORD_HASH:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data                     # keeps the https certificate across restarts
+    logging: *logs
+
+volumes:
+  caddy_data:

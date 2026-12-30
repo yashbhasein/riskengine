@@ -1,0 +1,12 @@
+# https certificate is fetched and renewed automatically for DOMAIN.
+{$DOMAIN} {
+	basic_auth {
+		{$WEB_USER} {$WEB_PASSWORD_HASH}
+	}
+	header {
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	reverse_proxy api:8766
+}

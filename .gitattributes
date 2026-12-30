@@ -1,0 +1,2 @@
+# A shell script saved with Windows line endings does not run on the server.
+*.sh text eol=lf

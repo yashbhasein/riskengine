@@ -1,0 +1,11 @@
+[Unit]
+Description=riskengine evening update
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/riskengine/deploy
+ExecStart=/usr/bin/docker compose run --rm nightly
+TimeoutStartSec=3h
