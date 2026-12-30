@@ -238,7 +238,7 @@ volengine risk-api --snapshot risk\snapshot.json --port 8766
 - Also reported: 99% VaR, 10-day VaR (square-root-of-time), and each position's component VaR (they add up to the book's VaR) and marginal VaR (change per Rs 1,000 added).
 - Percentages of the book use **gross** exposure, so short and hedged books make sense. For a long-only book nothing changes.
 - The API has no login. It refuses requests not addressed to localhost and gives other web origins no access; a browser front end must be named with `--allow-origin http://host:port`.
-- Correlations: daily open-to-close returns over 126 sessions, shrunk 20% toward the average. Market = NIFTYBEES by default.
+- Correlations: daily open-to-close returns over 126 sessions, shrunk 20% toward the average. Market = the NIFTY index if it is in the run, else NIFTYBEES.
 - Read-only: nothing places, blocks or sizes an order.
 
 ## 13. Accuracy checks, stress tests and fast daily runs (v0.4)
@@ -247,7 +247,7 @@ volengine risk-api --snapshot risk\snapshot.json --port 8766
 - Correlations stay on market-hours returns: close-to-close correlations made the VaR too cautious (3.4% breaches, p = 0.01).
 - Betas are close-to-close (whole day) plus a **downside beta** measured on days the market fell more than 1%. The club book: 0.67 normally, about 1.2 on falling days.
 - **Stress tests** replay the market's worst days in the data and named events on today's book, and apply -5% / -10% market shocks as a range from ordinary to downside beta.
-- `--market-instrument NIFTYBEES` uses a real instrument as the market and turns on **incremental loading**: each run parses only the rows appended since the last run (tested to give identical results to a full reload).
+- `--market-instrument NIFTY` uses a real instrument as the market and turns on **incremental loading**: each run parses only the rows appended since the last run (tested to give identical results to a full reload).
 - `run_daily.bat` refreshes the club universe and the NIFTY 500, rebuilds the risk snapshot and the Risk tab page.
 
 ## 14. The pooled model and other changes (v0.5)
@@ -272,6 +272,14 @@ PANEL was better in each of the seven years and for 92% of stocks in the test pe
 - **Speed.** Files in the usual NSE timestamp layout load about twice as fast, with identical results. GARCH refits start from the previous fit, which halves its time and can change its forecasts slightly; GARCH is only a comparison model.
 - **Risk tab.** The page shows 99% and 10-day VaR, each holding's part of the VaR, its likely volatility range (market hours) and a Hedge tab. `tests/test_riskapp.py` checks that the page's own maths equals the engine's (it needs Node.js and is skipped without it).
 - **Holdings files** may carry a `price` column (last traded price). It replaces the last candle's close when valuing the book, as long as the file was saved after that close, and values holdings that have no price history yet. The page warns when its forecasts are for a past session.
+
+### The market is the NIFTY index, not NIFTYBEES
+
+NIFTYBEES often opens on a trade far from the index. On 19 January 2022 it closed at 196.20 the day before, opened at 221.40 and was back at 195.30 five minutes later, while NIFTY hardly moved. These are real trades (NSE's own files show the same opens), but realized variance squares them, and one bar then outweighs the rest of the day.
+
+- The market is measured on **NIFTY**. Fetch it like a stock (`live-fetch --symbols NIFTY`) and run with `--market-instrument NIFTY`.
+- A **NIFTYBEES holding** keeps its own price and returns, but its volatility, overnight risk and correlations come from NIFTY. It is also the default hedge, because an index cannot be bought.
+- If NIFTY is not in the data, everything works as before, on NIFTYBEES.
 
 ## 15. Live holdings from WSC
 

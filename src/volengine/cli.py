@@ -51,7 +51,7 @@ def main(argv=None):
     s.add_argument("--holdings", help="optional holdings CSV for the market-vs-portfolio view")
     s.add_argument("--history", type=int, default=250, help="sessions of history to embed in the dashboard")
     s.add_argument("--market-symbols", help="text/CSV file of symbols (one per line or a 'symbol' column) for the market proxy")
-    s.add_argument("--market-instrument", help="use this instrument (e.g. NIFTYBEES) as the market; enables fast incremental reloads")
+    s.add_argument("--market-instrument", help="use this instrument (e.g. NIFTY, the index) as the market; enables fast incremental reloads")
     s.add_argument("--unseal-holdout", action="store_true", help="use data on/after the holdout date (live use only)")
 
     p = sub.add_parser("portfolio", help="market vs portfolio risk for a holdings file, using an existing run")
@@ -109,7 +109,7 @@ def main(argv=None):
     rsn = sub.add_parser("risk-snapshot", help="build the portfolio risk snapshot (and the Risk tab prototype) from a run")
     rsn.add_argument("--run", required=True)
     rsn.add_argument("--positions", required=True, help="CSV: symbol,quantity[,member,strategy,sector]")
-    rsn.add_argument("--market", default="NIFTYBEES", help="instrument used as the market (default NIFTYBEES)")
+    rsn.add_argument("--market", help="instrument used as the market (default: NIFTY if it is in the run, else NIFTYBEES)")
     rsn.add_argument("--limits", help="JSON list of limits (default: the proposed levels)")
     rsn.add_argument("--out", required=True, help="snapshot JSON path")
     rsn.add_argument("--html", help="also write the Risk tab prototype page here")

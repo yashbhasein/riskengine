@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from . import __version__
-from .config import BARS_PER_SESSION, EngineConfig
+from .config import BARS_PER_SESSION, INDICES, EngineConfig
 from .data import (NeedFullReload, file_fingerprint, head_hash, list_data_files, load_stock,
                    load_stock_incremental, symbol_from_path)
 from . import panel
@@ -70,7 +70,7 @@ def _pass1(args):
     with open(mpath, "w") as fh:
         json.dump(meta, fh)
     acc = None
-    if use_proxy and len(dates):
+    if use_proxy and len(dates) and sym not in INDICES:
         ok = daily.loc[dates, "usable"].to_numpy(bool)
         Rv = np.where(np.isfinite(R), R, 0.0)
         acc = (dates[ok], Rv[ok], sym)
@@ -297,23 +297,24 @@ def run(data_dir: str, out_dir: str, cfg: EngineConfig | None = None, workers: i
             json.dump({"key": market_key}, fh)
     del accs
 
-    # ---------------- pass 2: models + filter
+    # ---------------- pass 2: models + filter. PANEL is a model of stocks: an index is neither trained on nor scored
+    stocks = [s for s in ok_syms if s not in INDICES]
     cal_s = [str(d.date()) for d in calendar_ext]
     pooled = None
     if "PANEL" in cfg.model.models:
         md = pd.read_csv(os.path.join(cache_dir, f"{MARKET}.csv.gz"), index_col="date", parse_dates=["date"])
         mrv, moc = panel.market_arrays(md, calendar_ext)
-        stats = _map(_panel_stats, [(s, cache_dir, cal_s, cfg_dict, mrv, moc) for s in ok_syms], workers, "pooled model")
+        stats = _map(_panel_stats, [(s, cache_dir, cal_s, cfg_dict, mrv, moc) for s in stocks], workers, "pooled model")
         pm = panel.solve(stats, cfg.model)
         del stats
         pm.save(os.path.join(out_dir, "panel_model.npz"))
         pooled = (pm, mrv, moc)
-    jobs2 = [(s, cache_dir, out_dir, cal_s, cfg_dict, pooled if s != MARKET else None) for s in ok_syms + [MARKET]]
+    jobs2 = [(s, cache_dir, out_dir, cal_s, cfg_dict, pooled if s in stocks else None) for s in ok_syms + [MARKET]]
     diags = dict(_map(_pass2, jobs2, workers, "pass 2"))
 
     # ---------------- evaluation
     frames = {}
-    for s in ok_syms:
+    for s in stocks:
         frames[s] = pd.read_csv(os.path.join(out_dir, "forecasts", f"{s}.csv.gz"), index_col="date", parse_dates=["date"])
     inv["model_ok"] = inv["symbol"].isin(frames.keys())
     res = summarise(frames, cfg, inv)

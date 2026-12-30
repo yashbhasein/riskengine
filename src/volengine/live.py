@@ -36,6 +36,7 @@ from typing import Callable, Iterable, Optional
 
 import pandas as pd
 
+from .config import INDICES
 from .data import list_data_files, symbol_from_path
 
 IST = "Asia/Kolkata"
@@ -140,7 +141,8 @@ class UpstoxSource:
             rank = {}
             # cash-segment instruments of any type (EQ shares, ETFs, REITs/InvITs); plain EQ wins a name clash
             for it in items:
-                if it.get("segment") != "NSE_EQ" or "instrument_key" not in it:
+                index = it.get("segment") == "NSE_INDEX" and it.get("trading_symbol") in INDICES
+                if not (it.get("segment") == "NSE_EQ" or index) or "instrument_key" not in it:
                     continue
                 sym = str(it.get("trading_symbol", "")).upper()
                 if not sym:
@@ -157,7 +159,7 @@ class UpstoxSource:
         keys = self.instrument_keys()
         key = keys.get(symbol.upper()) or keys.get(symbol.upper().split("-")[0])
         if key is None:
-            raise KeyError(f"{symbol}: no NSE_EQ instrument key in the Upstox instrument file")
+            raise KeyError(f"{symbol}: no NSE_EQ or index instrument key in the Upstox instrument file")
         enc = urllib.parse.quote(key, safe="")
         frames = []
         for a, b in _date_chunks(start, end, self.MAX_DAYS):

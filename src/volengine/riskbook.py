@@ -27,6 +27,7 @@ from typing import Iterable, Optional
 import numpy as np
 import pandas as pd
 
+from .config import INDICES, TRACKS, default_market, risk_source
 from .portfolio import _shrink_psd
 from .riskhist import overnight_variance
 
@@ -64,7 +65,7 @@ def apply_positions(snap: dict, positions: list, use_prices: bool = True) -> Non
 
 
 # ----------------------------------------------------------------------------------------------- snapshot
-def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int = 126,
+def build_snapshot(run_dir: str, market_symbol: Optional[str] = None, window: int = 126,
                    positions: Optional[list] = None, sectors: Optional[dict] = None,
                    limits: Optional[list] = None, extra: Optional[dict] = None,
                    prices_at: Optional[dt.datetime] = None) -> dict:
@@ -75,6 +76,14 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
     syms = sorted(f[:-7] for f in os.listdir(fdir) if f.endswith(".csv.gz") and not f.startswith("_"))
     frames = {s: pd.read_csv(os.path.join(fdir, f"{s}.csv.gz"), index_col="date", parse_dates=["date"]) for s in syms}
     sectors = {k.upper(): v for k, v in (sectors or {}).items()}
+    # The broker can publish the index a day after the stocks. Without its latest session there is no index
+    # forecast, so for that evening the fund stands in for the index, as it did before the index was used.
+    ready = {s for s in frames if pd.notna(frames[s]["F_primary"].iloc[-1])}
+    market_symbol = market_symbol or default_market(ready)
+    late = market_symbol if market_symbol in frames and market_symbol not in ready else None
+    late = late or next((x for x in TRACKS.values() if x in frames and x not in ready), None)
+    if late == market_symbol:
+        market_symbol = next((f for f, x in TRACKS.items() if x == late and f in ready), market_symbol)
     if market_symbol not in frames:
         market_symbol = "_MARKET_EW"
         frames[market_symbol] = pd.read_csv(os.path.join(fdir, "_MARKET_EW.csv.gz"), index_col="date", parse_dates=["date"])
@@ -89,6 +98,8 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
     for s, fr in frames.items():
         if s.startswith("_") and s != market_symbol:
             continue
+        src = risk_source(s, ready)               # an index fund: its own price, its index's volatility
+        fr = frames[src]
         nxt, past = fr.iloc[-1], fr.iloc[:-1]
         f_intra = float(nxt["F_primary"]) if pd.notna(nxt["F_primary"]) else float("nan")
         on = fr["on_ret"].where(fr["on_ret"].abs() < 0.25) if "on_ret" in fr else pd.Series(np.nan, index=fr.index)
@@ -128,7 +139,9 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
             "beta": None if not np.isfinite(beta) else round(beta, 3),
             "beta_down": None if not np.isfinite(beta_down) else round(beta_down, 3),
             "beta_intraday": None if not np.isfinite(beta_oc) else round(beta_oc, 3),
-            "price": None if not np.isfinite(price) else price,
+            # an index has a level, not a price: it cannot be bought, so it is never valued or used as a hedge
+            "price": None if s in INDICES or not np.isfinite(price) else price,
+            "risk_from": src,
             "adv_value": None if not np.isfinite(adv) else round(adv),
             "hist_sessions": n_hist, "sector": sectors.get(s, "Unclassified"),
             "last_observed": str(past.index[np.isfinite(past["rv"].to_numpy(float))][-1].date()) if n_hist else "",
@@ -138,11 +151,16 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
     X = pd.DataFrame({s: oc_cols[s] for s in names})
     C = X.corr(min_periods=40).to_numpy()
     C = _shrink_psd(C, 0.2)
+    for fund, index in TRACKS.items():              # one series, so shrinkage must not pull the pair apart
+        if fund in names and index in names:
+            i, j = names.index(fund), names.index(index)
+            C[i, j] = C[j, i] = 1.0
+    hedge = next((f for f, x in TRACKS.items() if x == market_symbol and f in inst), market_symbol)
     snap = {
         "schema": "volengine.risk_snapshot.v1",
         "created": dt.datetime.now().isoformat(timespec="seconds"),
         "for_session": man["calendar"]["next_session"], "data_last_session": man["calendar"]["last"],
-        "market_symbol": market_symbol, "window": window,
+        "market_symbol": market_symbol, "hedge_symbol": hedge, "window": window,
         "instruments": {s: {k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in d.items()}
                         for s, d in inst.items()},
         "corr": {"symbols": names, "matrix": [[round(float(v), 4) for v in row] for row in C]},
@@ -151,6 +169,8 @@ def build_snapshot(run_dir: str, market_symbol: str = "NIFTYBEES", window: int =
                   "VaR and expected shortfall use the normal approximation",
                   "correlations: daily open-to-close returns, last %d sessions, shrunk 20%% toward the average" % window],
     }
+    if late:
+        snap["notes"].append(f"{late} has no forecast (its latest session is missing), so {market_symbol} is the market in this snapshot")
     # prices in the holdings are used only if they are newer than the last close in the candles
     close = dt.datetime.fromisoformat(man["calendar"]["last"][:10] + "T15:30")
     apply_positions(snap, positions or [], use_prices=prices_at is None or prices_at > close)
@@ -321,7 +341,7 @@ class RiskModel:
     def hedge(self, positions: list, instrument: Optional[str] = None) -> dict:
         """How much of the hedging instrument would minimise the book's 1-day risk, and what is left after.
         Information only: the amount comes from the same correlations and forecasts as the VaR."""
-        h = str(instrument or self.market).upper()
+        h = str(instrument or self.snap.get("hedge_symbol") or self.market).upper()
         price, sh = (self.inst.get(h) or {}).get("price"), self.sigma(h)
         if not price or not sh or h not in self.idx:
             raise ValueError(f"{h}: no price, forecast or correlation, cannot be used as a hedge")

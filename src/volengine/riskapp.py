@@ -135,7 +135,7 @@ function bookRisk(pos){
   return Object.assign(out,{net,sd,vol:expo?sd/expo*Math.sqrt(252)*100:null,var95:K*sd,var99:Z99*Math.max(K/Z95,1)*sd,var10d:K*sd*Math.sqrt(10),es95:KES*sd,var_pct:expo?K*sd/expo*100:null,beta,beta_dn:betaDn,mvol:ms?ms*Math.sqrt(252)*100:null,vs_mkt:ms&&expo?(sd/expo)/ms:null,mkt_share:vr>0&&isFinite(sysv)?Math.min(sysv/vr,1):null,div:sd>0?sv.reduce((a,x)=>a+Math.abs(x),0)/sd:null,conf,per,groups});
 }
 function hedge(pos,sym){
-  const h=String(sym||S.market_symbol).trim().toUpperCase(),d=I[h],sh=sig(h),b=bookRisk(pos);
+  const h=String(sym||S.hedge_symbol||S.market_symbol).trim().toUpperCase(),d=I[h],sh=sig(h),b=bookRisk(pos);
   if(!d)return{error:`${h}: no data for this instrument`};
   if(!d.price)return{error:`${h} has no price in this data, so it cannot be sized as a hedge. Choose another instrument.`};
   if(!sh||IDX[h]==null)return{error:`${h}: no forecast or correlation history, so it cannot be used as a hedge`};
@@ -266,10 +266,10 @@ function whatif(m){
   draw()}
 
 function hedging(m){
-  const syms=Object.keys(I).filter(s=>I[s].price&&sig(s)&&IDX[s]!=null).sort(),def=I[S.market_symbol]&&I[S.market_symbol].price?S.market_symbol:'';
+  const syms=Object.keys(I).filter(s=>I[s].price&&sig(s)&&IDX[s]!=null).sort(),hd=S.hedge_symbol||S.market_symbol,def=I[hd]&&I[hd].price?hd:'';
   m.innerHTML=`<h1>How big would a hedge need to be?</h1><p class="lead">Pick an instrument to see the amount that would bring the book's 1-day risk as low as that instrument can. It uses the same forecasts and correlations as the VaR. Information only: nothing is sent, and it is not a recommendation to trade.</p>
   <div class="card"><div class="bd"><div class="form" style="max-width:520px"><label>Hedge with<input id="hs" list="hl" value="${esc(store.get('hedge',def))}" placeholder="e.g. RELIANCE" autocomplete="off"></label><datalist id="hl">${syms.map(s=>`<option value="${esc(s)}">`).join('')}</datalist><button class="btn" id="hg">Calculate</button></div>
-  ${def?'':`<p class="note">The market in this data (${esc(S.market_symbol)}) is a calculated average with no price, so there is no index fund to hedge with here. Any single stock can still be tried.</p>`}</div></div><div id="hr" style="margin-top:14px"></div>`;
+  ${def?'':`<p class="note">The market in this data (${esc(S.market_symbol)}) is calculated and cannot be bought, and no index fund is in the data to hedge with. Any single stock can still be tried.</p>`}</div></div><div id="hr" style="margin-top:14px"></div>`;
   const inp=m.querySelector('#hs'),out=m.querySelector('#hr');
   const draw=()=>{const s=inp.value.trim().toUpperCase();if(!s){out.innerHTML='';return}store.set('hedge',s);
     const h=hedge(POS,s);if(h.error){out.innerHTML=`<p class="warn">! ${esc(h.error)}</p>`;return}
@@ -347,7 +347,7 @@ function method(m){
   <div class="row"><span class="k">Likely range</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">80% range for the next session's market-hours volatility, from the instrument's own past forecast errors; overnight gaps are not in it</span></div>
   <div class="row"><span class="k">Hedge size</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">the amount that minimises 1-day variance: −covariance(book, hedge) / variance(hedge)</span></div>
   <div class="row"><span class="k">Checked</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">daily VaR backtest with Kupiec and Christoffersen tests; market-hours correlations chosen because they passed, close-to-close ones made VaR too cautious</span></div>
-  <div class="row"><span class="k">Market</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">${esc(S.market_symbol)} (NIFTY 50 ETF); beta from ${S.window} daily open-to-close returns. An ETF's 5-minute prices carry some trading noise, so its measured volatility runs a little above the index's</span></div>
+  <div class="row"><span class="k">Market</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">${esc(S.market_symbol)} ; beta from ${S.window} daily close-to-close returns. ${S.market_symbol==='NIFTY'?'The risk of NIFTYBEES is measured on the index too: the fund&#39;s first trade of the day is often far off the index and would overstate it':S.market_symbol==='NIFTYBEES'?'This fund&#39;s first trade of the day is often far off the index, so its measured volatility runs above it. Add NIFTY to the data to measure the market on the index':''}</span></div>
   <div class="row"><span class="k">Status</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">each forecast ranked against the instrument's own last 504 forecasts, plus model health, model disagreement and jumps</span></div>
   <div class="row"><span class="k">Not covered</span><span class="v" style="white-space:normal;text-align:left;max-width:70%">options and futures (to be added as delta-equivalent exposure); instruments without market data are listed, not guessed</span></div>
   <p class="note">Prototype: prices are the last close in the data, positions are the club book as listed on Investor Relations, member tags are placeholders. Nothing here places, blocks or sizes an order.</p></div></div>`}

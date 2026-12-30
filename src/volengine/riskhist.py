@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .config import default_market, risk_source
 from .portfolio import _shrink_psd
 
 Z95 = 1.6449
@@ -39,15 +40,17 @@ def overnight_variance(on_ret: pd.DataFrame, forecast: pd.DataFrame, window: int
 
 def load_panel(run_dir: str, symbols: list[str], window: int = 126) -> dict:
     """Aligned daily panels for the given symbols: close-to-close return, intraday forecast,
-    overnight return, open-to-close return, close price."""
+    overnight return, open-to-close return, close price. Prices and close-to-close returns are always the
+    symbol's own; the volatility inputs of an index fund come from its index (config.risk_source)."""
     fdir, cdir = os.path.join(run_dir, "forecasts"), os.path.join(run_dir, "cache_daily")
     cc, fc, on, oc, px = {}, {}, {}, {}, {}
+    have = {f[:-7] for f in os.listdir(fdir) if f.endswith(".csv.gz")}
     for s in symbols:
         fp = os.path.join(fdir, f"{s}.csv.gz")
         cp = os.path.join(cdir, f"{s}.csv.gz")
         if not (os.path.exists(fp) and os.path.exists(cp)):
             continue
-        fr = pd.read_csv(fp, index_col="date", parse_dates=["date"])
+        fr = pd.read_csv(os.path.join(fdir, f"{risk_source(s, have)}.csv.gz"), index_col="date", parse_dates=["date"])
         d = pd.read_csv(cp, index_col="date", parse_dates=["date"])
         close = d["last_close"].astype(float)
         r = np.log(close / close.shift(1))
@@ -160,13 +163,14 @@ def _tests(exc: np.ndarray, p: float = 0.05) -> dict:
             "verdict": "consistent with 5%" if pk >= 0.05 else ("too many breaches: VaR too low" if rate > p else "too few breaches: VaR too high")}
 
 
-def stress_tests(run_dir: str, positions: list[dict], market: str = "NIFTYBEES", n_worst: int = 6,
+def stress_tests(run_dir: str, positions: list[dict], market: Optional[str] = None, n_worst: int = 6,
                  named: Optional[dict] = None, shocks=(-0.05, -0.10)) -> list[dict]:
     qty = {}
     for p in positions:
         s = str(p["symbol"]).upper()
         qty[s] = qty.get(s, 0.0) + float(p["quantity"])
     syms = [s for s, q in qty.items() if q]
+    market = market or default_market({f[:-7] for f in os.listdir(os.path.join(run_dir, "forecasts"))})
     P = load_panel(run_dir, list(dict.fromkeys(syms + [market])))
     if P is None:
         return []

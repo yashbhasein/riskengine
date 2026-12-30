@@ -20,7 +20,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from .config import BARS_PER_SESSION, DataConfig
+from .config import BARS_PER_SESSION, INDICES, DataConfig
 
 _DT_NAMES = ["datetime", "date_time", "timestamp", "time_stamp", "dt"]
 _DATE_NAMES = ["date", "trade_date", "tradedate"]
@@ -265,7 +265,8 @@ def sessionize(df: pd.DataFrame, rep: LoadReport, cfg: DataConfig):
     zero_vol = np.nansum(V == 0, axis=1) if n else np.array([])
 
     vol_total = np.nansum(V, axis=1) if n else np.array([])
-    has_volume = bool(np.isfinite(V).any()) if n else False
+    # an index reports volume 0 every day: that is "not applicable", not "nobody traded"
+    has_volume = bool(np.isfinite(V).any()) if n and rep.symbol not in INDICES else False
     meas = pd.DataFrame(
         {"rv": rv, "bpv": bpv, "oc_ret": oc, "max_abs_r": max_abs, "stale_bars": stale, "zero_vol_bars": zero_vol,
          "volume_total": vol_total if has_volume else np.nan},

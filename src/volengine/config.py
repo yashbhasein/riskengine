@@ -17,6 +17,21 @@ SESSION_OPEN = "09:15"
 SESSION_CLOSE = "15:30"
 TRADING_DAYS_PER_YEAR = 252
 
+INDICES = ("NIFTY", "BANKNIFTY")       # calculated, not traded: no volume of their own, and not something to buy as a hedge
+# A fund that tracks an index moves with it over a day, but its first trade of the morning can be far off the
+# index, and squaring that one bar swamps its realized variance. Its risk is therefore measured on the index.
+TRACKS = {"NIFTYBEES": "NIFTY"}
+
+
+def risk_source(symbol: str, available) -> str:
+    """The series whose volatility describes ``symbol``: its index if that is in the data, else itself."""
+    return TRACKS[symbol] if TRACKS.get(symbol) in available else symbol
+
+
+def default_market(available) -> str:
+    """The index if it is in the data, else the fund that tracks it."""
+    return "NIFTY" if "NIFTY" in available else "NIFTYBEES"
+
 
 @dataclass
 class DataConfig:
